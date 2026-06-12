@@ -117,7 +117,7 @@ jobs:
           tags: |
             type=raw,value=${{ needs.meta.outputs.version }}
             type=raw,value=latest,enable=${{ needs.meta.outputs.latest == 'true' }}
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
@@ -152,7 +152,7 @@ jobs:
         # everything unconditionally, restrict here or trim its Makefile.
         run: ./modules/agent/packaging/build-deb.sh --arch amd64 --formats deb,tgz
       - name: attach to release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.meta.outputs.tag }}
           name: ${{ needs.meta.outputs.tag }}
