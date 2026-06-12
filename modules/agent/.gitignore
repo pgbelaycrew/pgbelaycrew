@@ -1,0 +1,8 @@
+bin/
+coverage.out
+*.out
+*.local.toml
+*.crt
+*.key
+agent_state.db
+agent_state.db-*

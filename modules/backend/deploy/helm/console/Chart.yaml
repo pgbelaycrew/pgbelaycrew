@@ -1,0 +1,16 @@
+apiVersion: v2
+name: pgbelaycrew-console
+description: Helm chart for the pgBelayCrew console.
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+home: https://pgbelaycrew.io
+sources:
+  - https://github.com/pgbelaycrew/console
+keywords:
+  - postgres
+  - backup
+  - wal-g
+  - compliance
+maintainers:
+  - name: pgBelayCrew maintainers

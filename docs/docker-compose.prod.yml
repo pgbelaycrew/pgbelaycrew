@@ -1,0 +1,311 @@
+# Production-style docker-compose for pgBelayCrew.
+#
+# Four services, all consumed as published GHCR images (no build steps
+# required, the repo does not need to be cloned to deploy):
+#
+#   haproxy           public TLS terminator + path-based router (UI/API)
+#                     and TCP passthrough for the agent gRPC plane.
+#   console           the control-plane API + workers. Runs its own schema
+#                     + queue migrations in-process at startup.
+#   ui                SvelteKit UI (adapter-node).
+#   console-pg        Postgres 16 holding the console's own state.
+#
+# Quick start
+# -----------
+#
+#   1. Drop a `pgbelaycrew.env` next to this file (mode 0600, **not** in
+#      version control). Required keys:
+#
+#        IMAGE_TAG=stable                           # or a pinned X.Y.Z
+#        GHCR_OWNER=pgbelaycrew                     # GHCR org/user
+#        PGBC_DB_PASSWORD=<random-secret>
+#        PGBC_SESSION_SECRET=<≥32-byte-random>
+#        PGBC_OIDC_ISSUER=https://idp.example.com
+#        PGBC_OIDC_CLIENT_ID=pgbelaycrew-console
+#        PGBC_OIDC_CLIENT_SECRET=<from-your-IdP>
+#        PGBC_OIDC_REDIRECT_URL=https://pgbelaycrew.example.com/api/v1/auth/callback
+#        PGBC_UI_BASE_URL=https://pgbelaycrew.example.com
+#        PGBC_AGENT_ENROLL_URL=https://pgbelaycrew.example.com:9090
+#
+#   2. Place your TLS material at `./certs/pgbelaycrew.pem` — full chain
+#      (leaf + intermediates) followed by the private key, all in one
+#      PEM file, mode 0600. Renew via your usual ACME / corporate-CA
+#      flow; HAProxy reloads on `docker compose kill -s HUP haproxy`.
+#
+#   3. Per-cluster WAL-G credentials. NOT a file on disk: the console
+#      stores them in its own state DB (`storage_backends` +
+#      `storage_credentials`, sealed under the master KEK/DEK
+#      envelope) and materialises the wal-g env per run. Register a
+#      storage backend and upload its credentials via the
+#      `/api/v1/storage-backends` UI / API after first boot; rotate
+#      via the same surface. The sandbox RestoreWorker uses the same
+#      decrypt path that `policy.apply` already uses to push WAL-G
+#      env to agents.
+#
+#   4. (OPTIONAL — only for console-driven sandbox restore.) The base stack
+#      does NOT mount the host docker socket; sandbox/drill/recover-data
+#      restores are off by default. To enable them, layer the
+#      `docker-compose.sandbox-restore.yml` overlay and set the docker GID:
+#
+#         PGBC_DOCKER_GID=$(getent group docker | cut -d: -f3)
+#
+#      The console image is distroless and runs as a non-root user; it
+#      needs the host's `docker` GID added to its supplementary groups
+#      to read `/var/run/docker.sock`. If your host uses rootless docker
+#      (socket at `$XDG_RUNTIME_DIR/docker.sock`), set
+#      `PGBC_DOCKER_SOCKET` to that path instead and leave
+#      `PGBC_DOCKER_GID=0`. Real / emergency restores need none of this —
+#      they always dispatch to the cluster's agent over gRPC.
+#
+#   5. Bring up the stack. The console waits for `console-pg` to be healthy,
+#      then applies its own schema + queue migrations in-process before
+#      serving — so a single `up -d` is enough, and pulling a new release
+#      that ships migrations needs only a restart of the console:
+#
+#         docker compose -f docker-compose.prod.yml --env-file pgbelaycrew.env up -d
+#
+#      (Migrations are serialized across console replicas by a PG advisory
+#      lock and are idempotent; set PGBC_AUTO_MIGRATE=false to opt out and
+#      run goose/river yourself in a controlled change window.)
+#
+#   6. Open https://pgbelaycrew.example.com/ and complete the **first-boot
+#      Init / Unseal** flow (see install.md). The console refuses
+#      encrypted-data routes until unsealed.
+#
+# Sandbox restore (where the work runs) — OPT-IN
+# -----------------------------------------------
+# OFF by default. Enable by layering the overlay:
+#
+#   docker compose -f docker-compose.prod.yml \
+#                  -f docker-compose.sandbox-restore.yml \
+#                  --env-file pgbelaycrew.env up -d
+#
+# When enabled, sandbox / drill / recover-data restores are executed by the
+# console itself, not by the cluster's agent. The RestoreWorker uses the host
+# docker socket to:
+#
+#   - create a named volume per run,
+#   - run a one-shot wal-g `backup-fetch` container into that volume
+#     using `PGBC_RESTORE_AGENT_IMAGE` and the per-cluster WAL-G config
+#     mounted under `PGBC_RESTORE_WALG_CONFIG_DIR`,
+#   - start a sidecar `postgres:16-alpine` on the `pgbc` docker network,
+#     exposing 5432 as the sandbox endpoint (`<container>:5432`).
+#
+# The TTL sweeper destroys idle sandboxes after `PGBC_RESTORE_SANDBOX_TTL`
+# (default 4h), and the UI's per-sandbox Destroy button works. Real /
+# emergency in-place restores still dispatch to the cluster's primary
+# agent over gRPC; only the sandbox-class intents run on the console.
+#
+# The same overlay enables the REAL L2/L3 verification pipeline: a
+# verification run wal-g-fetches the pinned backup into an ephemeral
+# sandbox, boots it, runs smoke checks (+ L3 assertions) and signs the
+# attestation. Without the overlay, L2/L3 runs end in the honest
+# `simulated` state (no restore, no attestation); L1 always dispatches
+# to the cluster's agent.
+#
+# Security note: mounting `/var/run/docker.sock` makes the console
+# effectively root on the host. Keep the console host dedicated to the
+# control plane, isolate it on its own VM/network, and audit the
+# console image supply chain (pinned `IMAGE_TAG`, GHCR signature check
+# in CI) accordingly.
+#
+# Before going live, also read:
+#   - production-readiness.md §2 (state DB), §4 (secrets), §6 (DR),
+#     §11 (network reference).
+#   - configure.md for the full env-var reference.
+#
+# What this file deliberately does NOT do
+# ---------------------------------------
+#   - Issue/renew TLS certs. Bring your own (corporate CA / Let's
+#     Encrypt / cert-manager export). HAProxy reloads on SIGHUP.
+#   - Manage secrets. Use Vault / k8s Secrets / AWS Secrets Manager and
+#     have your platform write `pgbelaycrew.env` with mode 0600.
+#   - Back up the console state DB. Treat `console-pg` like any other
+#     production Postgres: `wal-g`, `pg_dump`, point-in-time, ≥ 30-day
+#     retention, **test the restore**.
+#   - Run agents. Agents live on the PostgreSQL hosts as native packages
+#     (see install.md §3).
+
+name: pgbelaycrew
+
+networks:
+  pgbc:
+    # Pin the docker-level name so it doesn't get the compose-project
+    # prefix (`pgbelaycrew_pgbc`). The console's RestoreWorker attaches
+    # sandbox containers to this network by name — see
+    # PGBC_RESTORE_NETWORK on the console service.
+    name: pgbc
+    driver: bridge
+
+volumes:
+  console-pg-data:
+
+services:
+  # ---------- Public reverse proxy / TLS terminator ----------
+  haproxy:
+    image: haproxy:3.0-alpine
+    restart: unless-stopped
+    networks: [pgbc]
+    depends_on:
+      console:
+        condition: service_started
+      ui:
+        condition: service_started
+    ports:
+      - "80:80"     # HTTP → HTTPS redirect
+      - "443:443"   # UI + API/PKI on the same origin
+      - "9090:9090" # mTLS gRPC for agents (TCP passthrough)
+    volumes:
+      - ./haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      # Concatenated PEM (cert chain + private key). Keep mode 0600 on
+      # the host. To rotate without downtime:
+      #   cp new-cert.pem ./certs/pgbelaycrew.pem
+      #   docker compose kill -s HUP haproxy
+      - ./certs:/etc/haproxy/certs:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider --no-check-certificate https://127.0.0.1/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  # ---------- Console state DB (private to the console) ----------
+  # Not one of the PostgreSQL clusters you manage. Holds the audit
+  # chain, seal envelope, encrypted storage credentials, and operational
+  # tables. `C` / `C.UTF-8` locale is required by the JSON-canonicalising
+  # audit chain — see production-readiness.md §2.
+  console-pg:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    networks: [pgbc]
+    environment:
+      POSTGRES_USER: ${PGBC_DB_USER:-pgbc}
+      POSTGRES_PASSWORD: ${PGBC_DB_PASSWORD:?set PGBC_DB_PASSWORD in pgbelaycrew.env}
+      POSTGRES_DB: ${PGBC_DB_NAME:-pgbelaycrew}
+      POSTGRES_INITDB_ARGS: "--locale=C --encoding=UTF8"
+    volumes:
+      - console-pg-data:/var/lib/postgresql/data
+    # No host port — the DB is reachable only on the internal `pgbc`
+    # network. Operator psql sessions go via `docker compose exec`.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PGBC_DB_USER:-pgbc} -d ${PGBC_DB_NAME:-pgbelaycrew}"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # ---------- Console (control plane) ----------
+  # The console runs its own schema + queue migrations in-process at startup
+  # (goose + River, serialized across replicas by a PG advisory lock), so
+  # there is no separate one-shot migrate service to wait on. Migrations are
+  # idempotent and embedded in the image, so pulling a new release and
+  # restarting the console is all that's needed to apply new migrations. Set
+  # PGBC_AUTO_MIGRATE=false to disable and manage the schema out of band.
+  console:
+    image: ghcr.io/${GHCR_OWNER}/pgbc-console:${IMAGE_TAG:-stable}
+    restart: unless-stopped
+    networks: [pgbc]
+    depends_on:
+      console-pg:
+        condition: service_healthy
+    # NOTE: console-driven sandbox restore (which needs the host docker
+    # socket + the host `docker` GID via group_add) is OFF by default — it
+    # grants the console host-root, so it is opt-in. Enable it by layering the
+    # companion overlay, which adds the socket mount, group_add and the
+    # PGBC_RESTORE_DOCKER_SOCKET env:
+    #
+    #   docker compose -f docker-compose.prod.yml \
+    #                  -f docker-compose.sandbox-restore.yml \
+    #                  --env-file pgbelaycrew.env up -d
+    #
+    # Without the overlay, real/emergency restores still work (they dispatch
+    # to the cluster's primary agent over gRPC); only sandbox/drill/
+    # recover-data restores require the overlay.
+    environment:
+      PGBC_ENV: production
+      PGBC_HTTP_ADDR: ":8080"
+      PGBC_GRPC_ADDR: ":9090"
+      PGBC_METRICS_ADDR: ":9091"
+      DATABASE_URL: "postgres://${PGBC_DB_USER:-pgbc}:${PGBC_DB_PASSWORD}@console-pg:5432/${PGBC_DB_NAME:-pgbelaycrew}?sslmode=disable"
+      PGBC_SESSION_SECRET: ${PGBC_SESSION_SECRET:?set PGBC_SESSION_SECRET in pgbelaycrew.env (≥32 random bytes)}
+      PGBC_OIDC_ISSUER: ${PGBC_OIDC_ISSUER:?set PGBC_OIDC_ISSUER in pgbelaycrew.env}
+      PGBC_OIDC_CLIENT_ID: ${PGBC_OIDC_CLIENT_ID:?set PGBC_OIDC_CLIENT_ID in pgbelaycrew.env}
+      PGBC_OIDC_CLIENT_SECRET: ${PGBC_OIDC_CLIENT_SECRET:?set PGBC_OIDC_CLIENT_SECRET in pgbelaycrew.env}
+      PGBC_OIDC_REDIRECT_URL: ${PGBC_OIDC_REDIRECT_URL:?set PGBC_OIDC_REDIRECT_URL in pgbelaycrew.env}
+      PGBC_UI_BASE_URL: ${PGBC_UI_BASE_URL:?set PGBC_UI_BASE_URL in pgbelaycrew.env}
+      PGBC_AGENT_ENROLL_URL: ${PGBC_AGENT_ENROLL_URL:?set PGBC_AGENT_ENROLL_URL in pgbelaycrew.env}
+      # Connection pool sizing — bump for >50 clusters. See
+      # production-readiness.md §7 for the capacity table.
+      PGBC_DB_MAX_CONNS: ${PGBC_DB_MAX_CONNS:-50}
+      # ---- Sandbox restore (RestoreWorker) ----
+      # When PGBC_RESTORE_DOCKER_SOCKET is non-empty, the console
+      # registers the RestoreWorker and drives sandbox / drill /
+      # recover-data restores itself via the host docker socket.
+      # DEFAULT EMPTY: the RestoreWorker stays unregistered and the host
+      # socket is NOT mounted, so the base stack never grants the console
+      # host-root. The docker-compose.sandbox-restore.yml overlay sets this
+      # to the socket path (and mounts it) when you opt in.
+      # Real / emergency restores still dispatch to the cluster's
+      # primary agent over gRPC regardless of this setting.
+      PGBC_RESTORE_DOCKER_SOCKET: ${PGBC_DOCKER_SOCKET:-}
+      # Docker network the sandbox PG container joins so the agent (on
+      # the managed PG host, reachable from this compose project) and
+      # the smoke harness can talk to it. Must match the `name:` on the
+      # `pgbc` network at the top of this file.
+      PGBC_RESTORE_NETWORK: ${PGBC_RESTORE_NETWORK:-pgbc}
+      # Image used for one-shot wal-g backup-fetch jobs. Defaults to
+      # the published agent image (it bundles wal-g) at the same tag
+      # as the console.
+      PGBC_RESTORE_AGENT_IMAGE: ${PGBC_RESTORE_AGENT_IMAGE:-ghcr.io/${GHCR_OWNER}/pgbc-agent:${IMAGE_TAG:-stable}}
+      # Image used for the side-car sandbox postgres (apply-wal +
+      # stand-up stages) and the upgrade-test dump/load helpers.
+      #
+      # The literal `{major}` placeholder is substituted per restore
+      # with the source cluster's PG major version (resolved from
+      # backup_runs.pg_version → clusters.pg_version → the volume's
+      # PG_VERSION file). Default `postgres:{major}-alpine` therefore
+      # lands each restore on a sandbox image matching the source —
+      # a wrong major can't read the basebackup's on-disk format.
+      #
+      # Air-gapped sites mirroring a single fixed image into a private
+      # registry can override with a literal tag (no placeholder); in
+      # that case the same image is used for every restore regardless
+      # of source version — operators must keep majors consistent.
+      # Example: `postgres:{major}-alpine`
+      PGBC_RESTORE_SANDBOX_PG_IMAGE: ${PGBC_RESTORE_SANDBOX_PG_IMAGE:-postgres:{major}-alpine}
+      # How long an idle sandbox lives before the GC sweep destroys it.
+      PGBC_RESTORE_SANDBOX_TTL: ${PGBC_RESTORE_SANDBOX_TTL:-4h}
+      # WAL-G credentials for sandbox restore are NOT supplied via a
+      # bind mount — the console reads them from its own state DB
+      # (storage_backends + storage_credentials, sealed under the
+      # master KEK/DEK envelope) and materialises the wal-g env at
+      # run time, the same way `policy.apply` already does for the
+      # agent (see grpcsrv/server.go ~L773). Register backends and
+      # rotate credentials via the /storage-backends API surface,
+      # not via files on disk.
+    # No host docker socket is mounted here by default — that lives in the
+    # opt-in docker-compose.sandbox-restore.yml overlay (see the comment on
+    # depends_on above), so copying this reference never silently grants the
+    # console root-equivalent access to the host.
+    #
+    # No host ports — HAProxy publishes the public planes. Internal
+    # services reach the console on the `pgbc` network via DNS name
+    # `console`.
+    expose:
+      - "8080"
+      - "9090"
+      - "9091"
+
+  # ---------- UI (SvelteKit, adapter-node) ----------
+  ui:
+    image: ghcr.io/${GHCR_OWNER}/pgbc-ui:${IMAGE_TAG:-stable}
+    restart: unless-stopped
+    networks: [pgbc]
+    depends_on:
+      console:
+        condition: service_started
+    environment:
+      NODE_ENV: production
+      HOST: "0.0.0.0"
+      PORT: "3000"
+    expose:
+      - "3000"

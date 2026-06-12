@@ -1,0 +1,55 @@
+version: "2"
+
+run:
+  timeout: 5m
+  go: "1.25"
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+    - misspell
+    - revive
+    - unconvert
+    - unparam
+    - bodyclose
+    - errorlint
+    - gosec
+    - nilerr
+    - nolintlint
+    - prealloc
+    - sqlclosecheck
+  settings:
+    revive:
+      rules:
+        - name: var-naming
+        # package-comments intentionally disabled: every file in this repo
+        # leads with `// SPDX-License-Identifier: AGPL-3.0-or-later`, which
+        # revive treats as the package doc and rejects for not starting with
+        # "Package X ...". The SPDX-first convention takes precedence.
+        - name: package-comments
+          disabled: true
+        - name: unused-parameter
+          disabled: true
+    gosec:
+      excludes:
+        - G104  # we explicitly handle errors in many spots; nolint where intentional
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters:
+          - gosec
+          - errcheck
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/pgbelaycrew/console

@@ -1,0 +1,64 @@
+name: pgbc-validation
+
+# Opt-in destructive overlay. Activated only via `--profile destructive`:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.destructive.yml \
+#     --profile destructive up -d
+#
+# These services run scenarios that mutate or wipe managed PG state:
+#   * scenario 11 — emergency restore over a primary
+#   * scenario 10 — full-cluster restore drill that promotes a fresh datadir
+#
+# They are not part of the default `up` so an operator cannot accidentally
+# trigger destructive behaviour by typing `docker compose up`.
+
+volumes:
+  destructive-restore-target-data:
+
+services:
+
+  # A throwaway PG instance that scenario 10 + 11 use as the "real-restore"
+  # target. The agent that operates against it is started inside the
+  # scenario script, not here, because the enrollment token is one-shot.
+  pg-restore-target:
+    profiles: [destructive]
+    build:
+      context: .
+      dockerfile: docker/managed-pg.Dockerfile
+      args:
+        POSTGRES_VERSION: "16"
+        WALG_VERSION: ${WALG_VERSION:-v3.0.8}
+    container_name: pgbc-pg-restore-target
+    hostname: pg-restore-target
+    networks: [pgbc]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+      PGBC_ROLE: primary
+    volumes:
+      - destructive-restore-target-data:/var/lib/postgresql/data
+      - ./config/managed-pg/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./config/managed-pg/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # Helper container that runs scenario 11's destructive shell when invoked.
+  # `docker compose run --rm destructive-runner` from smoke.sh.
+  destructive-runner:
+    profiles: [destructive]
+    image: alpine:3.20
+    container_name: pgbc-destructive-runner
+    networks: [pgbc]
+    depends_on:
+      pg-restore-target:
+        condition: service_healthy
+    environment:
+      PGBC_VALIDATE_DESTRUCTIVE: "1"
+    volumes:
+      - ./scripts:/harness/scripts:ro
+      - ./scenarios:/harness/scenarios:ro
+    entrypoint: ["sh", "/harness/scripts/destructive-runner.sh"]

@@ -1,0 +1,57 @@
+groups:
+  - name: pgbelaycrew-core
+    interval: 30s
+    rules:
+      - alert: PgBcAgentOffline
+        expr: max_over_time(pgbc_agents_by_status{status="offline"}[5m]) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Agent offline for at least 5 minutes"
+          description: "{{ $value }} agent(s) are offline."
+
+      - alert: PgBcVerificationFailed
+        expr: increase(pgbc_verifications_failed_total[1h]) > 0
+        for: 1m
+        labels:
+          severity: high
+        annotations:
+          summary: "Verification failed in the last hour"
+          description: "Cluster: {{ $labels.cluster_id }}, level: {{ $labels.level }}"
+
+      - alert: PgBcQueueSaturated
+        expr: sum(pgbc_job_queue_depth) > 200
+        for: 10m
+        labels:
+          severity: high
+        annotations:
+          summary: "River queue saturation"
+          description: "Queue depth: {{ $value }}"
+
+      - alert: PgBcRtoBudgetExceeded
+        expr: histogram_quantile(0.95, sum(rate(pgbc_rto_measured_seconds_bucket[1h])) by (le, cluster_id)) > 600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p95 RTO above 10 minutes"
+          description: "Cluster {{ $labels.cluster_id }} RTO budget breach."
+
+      - alert: PgBcHttpHighLatency
+        expr: histogram_quantile(0.99, sum(rate(pgbc_http_request_duration_seconds_bucket[5m])) by (le, route)) > 1.0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p99 HTTP latency > 1s"
+          description: "Route {{ $labels.route }} p99 above SLO."
+
+      - alert: PgBcWebhookAbandoned
+        expr: increase(pgbc_webhook_deliveries_total{outcome="abandoned"}[1h]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Webhook delivery abandoned"
+          description: "Investigate webhook destination connectivity."

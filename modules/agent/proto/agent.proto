@@ -1,0 +1,492 @@
+// pgBelayCrew agent control plane.
+// Compiled by both the backend and the agent via `make proto`.
+
+syntax = "proto3";
+
+package pgbelaycrew.v1;
+
+option go_package = "github.com/pgbelaycrew/proto/pgbelaycrewv1;pgbelaycrewv1";
+
+// AgentService is the bidirectional stream the agent opens against the
+// console. mTLS-only outbound. The agent always sends Hello first; the
+// console always responds with EnrollmentResult or AcceptedHello.
+service AgentService {
+  rpc Connect(stream AgentMessage) returns (stream ConsoleMessage);
+
+  // CRL pull (CRL is also served as PEM via /pki/crl.pem on the console).
+  rpc PullCRL(CRLRequest) returns (CRLResponse);
+
+  // RotateCertificate is the agent-driven rotation flow. The agent
+  // generates a new ECDSA keypair locally, builds a CSR, and submits it
+  // here over its *current* (still-valid) mTLS session. The console
+  // verifies the peer fingerprint matches an enrolled agent, signs the
+  // CSR with the internal CA, and returns the new leaf — the private key
+  // never leaves the agent host. Idempotent on retry: a CSR that has
+  // already been signed during the same rotation window returns the
+  // same cert.
+  rpc RotateCertificate(RotateCertificateRequest) returns (RotateCertificateResponse);
+}
+
+message AgentMessage {
+  oneof payload {
+    Hello                hello = 1;
+    Heartbeat            heartbeat = 2;
+    DiscoveryReport      discovery = 3;
+    AckCommand           ack = 4;
+    BackupProgress       backup_progress = 5;
+    BackupCompleted      backup_completed = 6;
+    BackupFailed         backup_failed = 7;
+    VerificationProgress verify_progress = 8;
+    VerificationCompleted verify_completed = 9;
+    VerificationFailed   verify_failed = 10;
+    RestoreProgress      restore_progress = 11;
+    RestoreCompleted     restore_completed = 12;
+    RestoreFailed        restore_failed = 13;
+    ConfigSnapshot       config_snapshot = 14;
+    ConfigDryRunReport   config_dry_run_report = 15;
+    ConfigAppliedAck     config_applied_ack = 16;
+    ConfigDriftDetected  config_drift_detected = 17;
+    RestorePointCreated  restore_point_created = 18;
+    RestorePointWALVerified restore_point_wal_verified = 19;
+    StateSnapshot        state_snapshot = 20;
+    LogLine              log = 21;
+    RoleChanged          role_changed = 22;
+    CATrustAck           ca_trust_ack = 23;
+  }
+}
+
+message ConsoleMessage {
+  string command_id = 1;            // for replay-safe ack
+  string traceparent = 2;           // OpenTelemetry trace propagation
+  oneof payload {
+    EnrollmentResult     enroll_result = 10;
+    AcceptedHello        accepted_hello = 11;
+    Disconnect           disconnect = 12;
+    CertRotateCommand    cert_rotate = 13;
+    DiscoveryRequest     discovery = 14;
+    BackupCommand        backup = 20;
+    DeleteBackupCommand  delete_backup = 21;
+    PolicyApplyCommand   policy_apply = 22;
+    ConfigSnapshotRequest config_snapshot_request = 30;
+    ConfigDryRunCommand  config_dry_run = 31;
+    ConfigApplyCommand   config_apply = 32;
+    ConfigRollbackCommand config_rollback = 33;
+    ConfigEnforceCommand config_enforce = 34;
+    AgentConfigApplyCommand agent_config_apply = 35;
+    VerifyL1Command      verify_l1 = 40;
+    VerifyL2Command      verify_l2 = 41;
+    VerifyL3Command      verify_l3 = 42;
+    VerifyL4Command      verify_l4 = 43;
+    VerifyAbortCommand   verify_abort = 44;
+    RestoreCommand       restore = 50;
+    RestoreAbortCommand  restore_abort = 51;
+    RestorePromoteCommand restore_promote = 52;
+    RestoreCopyBackCommand restore_copy_back = 53;
+    RestoreExtendCommand restore_extend = 54;
+    CreateRestorePointCommand create_restore_point = 60;
+    VerifyRestorePointWALCommand verify_restore_point_wal = 61;
+    DescribeStateCommand describe_state = 62;
+    CATrustUpdate        ca_trust_update = 70;
+  }
+}
+
+// ---- Agent → console ----
+
+message Hello {
+  // Set when the agent has a cert; empty during initial enrollment.
+  string fingerprint = 1;
+  // Set during enrollment; consumed once.
+  string enrollment_token = 2;
+  string agent_version = 3;
+  string hostname = 4;
+  string walg_version = 5;
+}
+
+message Heartbeat {
+  string status = 1;                // healthy | degraded | unhealthy
+  string current_lsn = 2;
+  int32 last_archived_wal_age_seconds = 3;
+  string role = 4;                  // primary | replica
+  double write_ratio = 5;
+}
+
+message AckCommand {
+  string command_id = 1;
+  string status = 2;                // queued | running | done | failed
+  string error = 3;
+}
+
+message BackupProgress {
+  string run_id = 1;
+  int64  bytes_uploaded = 2;
+  int64  bytes_total_estimated = 3;
+  double throughput_bps = 4;
+  int32  eta_seconds = 5;
+  string stage = 6;
+}
+
+message BackupCompleted {
+  string run_id = 1;
+  string lsn_start = 2;
+  string lsn_end = 3;
+  string walg_backup_name = 4;
+  int64  size_bytes = 5;
+  string sha256 = 6;
+  string pg_version = 7;
+  repeated Extension extensions = 8;
+  int64  started_at_unix = 9;
+  int64  completed_at_unix = 10;
+}
+
+message BackupFailed {
+  string run_id = 1;
+  string error_code = 2;
+  string message = 3;
+  string log_excerpt = 4;
+}
+
+message VerificationProgress {
+  string run_id = 1;
+  string stage = 2;
+  int32  percent = 3;
+  string message = 4;
+}
+
+message VerificationCompleted {
+  string run_id = 1;
+  string status = 2;
+  int32  rto_seconds = 3;
+  map<string, int32> rto_breakdown = 4;
+  repeated AssertionResult assertion_results = 5;
+  string log_excerpt = 6;
+}
+
+message VerificationFailed {
+  string run_id = 1;
+  string stage_failed = 2;
+  string error = 3;
+  string log_excerpt = 4;
+}
+
+message RestoreProgress {
+  string run_id = 1;
+  string stage = 2;
+  string status = 3;
+  int32  progress = 4;
+  string detail = 5;
+}
+
+message RestoreCompleted {
+  string run_id = 1;
+  int32  rto_seconds = 2;
+  repeated string recovered_tables = 3;
+  int64  copy_back_at_unix = 4;
+}
+
+message RestoreFailed {
+  string run_id = 1;
+  string stage_failed = 2;
+  string error = 3;
+}
+
+message DiscoveryReport {
+  string pg_version = 1;
+  repeated Extension extensions = 2;
+  map<string, string> pg_settings = 3;
+  int64  db_size_bytes = 4;
+  string role = 5;
+  int64  captured_at_unix = 6;
+  // pg_stat_archiver snapshot captured by the agent over its local
+  // connection, so the console never needs to dial the managed host
+  // with superuser credentials to learn archiving health.
+  string current_wal_lsn = 7;
+  string last_archived_wal = 8;
+  int64  last_archived_time_unix = 9;          // 0 = never archived / unknown
+  int64  archiver_failed_count = 10;
+  int64  archiver_last_failed_time_unix = 11;  // 0 = no recorded failure
+}
+
+message ConfigSnapshot {
+  bytes  walg_env_json = 1;
+  string walg_file = 2;
+  bytes  postgres_settings_json = 3;
+  string walg_version = 4;
+  string snapshot_hash = 5;
+  int64  captured_at_unix = 6;
+}
+
+message ConfigDryRunReport {
+  string dry_run_id = 1;
+  bool   ok = 2;
+  repeated string warnings = 3;
+  repeated string errors = 4;
+  repeated string requires_restart = 5;
+}
+
+message ConfigAppliedAck {
+  string idempotency_key = 1;
+  string post_hash = 2;
+}
+
+message ConfigDriftDetected {
+  string expected_hash = 1;
+  string actual_hash = 2;
+  bytes  diff_json = 3;
+}
+
+message RestorePointCreated {
+  string rp_id = 1;
+  string lsn = 2;
+  int32  timeline = 3;
+  bytes  pre_state_snapshot_json = 4;
+  int64  created_at_unix = 5;
+}
+
+message RestorePointWALVerified {
+  string rp_id = 1;
+  bool   ok = 2;
+  repeated string missing_wals = 3;
+}
+
+message StateSnapshot {
+  string cluster_id = 1;
+  int64  captured_at_unix = 2;
+  bytes  payload_json = 3;
+}
+
+message LogLine {
+  string level = 1;
+  string source = 2;
+  string message = 3;
+}
+
+message RoleChanged {
+  string from = 1;
+  string to = 2;
+  int64  at_unix = 3;
+}
+
+// CATrustAck confirms an agent loaded a CATrustUpdate. The console matches
+// `ca_fingerprint` against the SPKI hash it computed when emitting the
+// update. An ack with a non-empty `error` field marks the agent as failed
+// (the trust window expiry path will flag it for re-enrollment).
+message CATrustAck {
+  string ca_fingerprint = 1;
+  string error          = 2;
+}
+
+// ---- Console → agent ----
+
+message EnrollmentResult {
+  string cert_pem = 1;
+  string key_pem = 2;
+  string console_ca_chain_pem = 3;
+  int64  not_after_unix = 4;
+}
+
+message AcceptedHello {
+  string agent_id = 1;
+  int64  cert_rotate_recommended_at_unix = 2;
+}
+
+message Disconnect {
+  string reason = 1;                // cert_revoked | shutdown | rotate
+}
+
+message CertRotateCommand {
+  // Empty body; the agent generates a CSR locally and the next stream
+  // exchanges the new cert.
+}
+
+message DiscoveryRequest {
+  bool force = 1;
+}
+
+message BackupCommand {
+  string run_id = 1;
+  string type = 2;                  // full | delta
+  bytes  storage_credentials_blob = 3;
+  bytes  walg_options_json = 4;
+}
+
+message DeleteBackupCommand {
+  string run_id = 1;
+  string walg_backup_name = 2;
+  int64  expected_size_bytes = 3;
+}
+
+message PolicyApplyCommand {
+  string full_schedule = 1;
+  string delta_schedule = 2;
+  bytes  walg_env_json = 3;
+  string walg_file = 4;
+  int32  retention_days = 5;
+  int32  retention_min_fulls = 6;
+}
+
+message ConfigSnapshotRequest { bool force = 1; }
+
+// AgentConfigApplyCommand replaces the agent's own agent.toml with the
+// console-supplied content. The agent validates the TOML (parse + the same
+// startup invariants) before installing it atomically with a rolling .bak,
+// then hot-reloads — the same path SIGHUP takes. A validation failure acks
+// as failed and leaves the previous file untouched.
+message AgentConfigApplyCommand {
+  bytes toml = 1;
+}
+
+message ConfigDryRunCommand {
+  string dry_run_id = 1;
+  bytes  walg_json = 2;
+  bytes  postgres_json = 3;
+  bytes  schedule_json = 4;
+  bytes  retention_json = 5;
+}
+
+message ConfigApplyCommand {
+  string dry_run_id = 1;
+  string idempotency_key = 2;
+  bool   restart_pg = 3;
+  string expected_hash_after = 4;
+}
+
+message ConfigRollbackCommand {
+  string to_snapshot_id = 1;
+}
+
+message ConfigEnforceCommand {
+  string expected_hash = 1;
+  // The known-good configuration the agent re-applies when its effective
+  // drift mode allows enforcement, plus the apply-pipeline bookkeeping
+  // the handler shares with config-apply.
+  string idempotency_key = 2;
+  bool   restart_pg = 3;
+  bytes  walg_json = 4;
+  bytes  postgres_json = 5;
+}
+
+message VerifyL1Command { string run_id = 1; string backup_id = 2; }
+message VerifyL2Command {
+  string run_id = 1;
+  string backup_id = 2;
+  string sandbox_driver = 3;
+  string target_pg_version = 4;
+  repeated string extensions = 5;
+}
+message VerifyL3Command {
+  string run_id = 1;
+  string backup_id = 2;
+  string sandbox_driver = 3;
+  repeated AssertionSpec assertions = 4;
+}
+message VerifyL4Command {
+  string run_id = 1;
+  string backup_id = 2;
+  string sandbox_driver = 3;
+  int64  target_time_unix = 4;
+}
+message VerifyAbortCommand { string run_id = 1; }
+
+message RestoreCommand {
+  string run_id = 1;
+  string intent = 2;                // sandbox | recover-data | restore-cluster | emergency
+  string cluster_mode = 3;          // drill | real
+  string target_type = 4;           // latest | time | lsn | name
+  string target = 5;
+  string sandbox_driver = 6;
+  int64  expires_at_unix = 7;
+  repeated string recovered_tables = 8;
+  bool   destroy_existing = 9;
+  // Upgrade-test fields (sandbox intent only). When `target_pg_version`
+  // is set and differs from the source's, the agent runs an upgrade-test
+  // pipeline: restore into source-version sandbox, then load into a
+  // sandbox of `target_pg_version` using `upgrade_method`. Default-empty
+  // values preserve the legacy same-version sandbox path.
+  string target_pg_version = 10;       // empty = source version (current behaviour)
+  string upgrade_method    = 11;       // dump-restore | pg_upgrade | "" (=dump-restore when target_pg_version set)
+  bool   is_upgrade_test   = 12;       // mirror of target_pg_version != source; carried explicitly for the audit log
+  repeated AssertionSpec upgrade_assertions = 13; // post-upgrade SQL checks (server_version, schema parity, …)
+}
+message RestoreAbortCommand { string run_id = 1; string reason = 2; }
+message RestorePromoteCommand { string run_id = 1; }
+message RestoreCopyBackCommand { string run_id = 1; repeated string tables = 2; }
+message RestoreExtendCommand { string run_id = 1; int64 new_expires_at_unix = 2; }
+
+message CreateRestorePointCommand {
+  string rp_id = 1;
+  string name = 2;
+  string mode = 3;                  // light | safe | paranoid
+  bool   capture_table_counts = 4;
+}
+
+message VerifyRestorePointWALCommand {
+  string rp_id = 1;
+  string base_backup_id = 2;
+  string lsn = 3;
+}
+
+message DescribeStateCommand {
+  string cluster_id = 1;
+}
+
+// CATrustUpdate carries a freshly minted CA cert that the agent should
+// append to its on-disk trust bundle so it accepts the new console serving
+// cert at the next dial. The agent atomically rewrites `console-ca.pem`
+// with the union of its prior contents and the new PEM, fsyncs, and acks
+// via CATrustAck. Future revisions will include a trim list (CAs to drop)
+// once the propagation primitive is shipped — left out of v1 on purpose.
+message CATrustUpdate {
+  bytes  ca_pem      = 1;
+  string fingerprint = 2;
+}
+
+// ---- Shared ----
+
+message Extension {
+  string name = 1;
+  string version = 2;
+}
+
+message AssertionSpec {
+  string name = 1;
+  string sql = 2;
+  string expected = 3;
+  string severity = 4;
+}
+
+message AssertionResult {
+  string name = 1;
+  bool   passed = 2;
+  string actual = 3;
+}
+
+// ---- CRL ----
+
+message CRLRequest {}
+message CRLResponse {
+  bytes crl_pem = 1;
+  int64 next_update_unix = 2;
+}
+
+// ---- CSR-based rotation ----
+
+message RotateCertificateRequest {
+  // PEM-encoded PKCS#10 CertificateRequest. The console verifies the
+  // signature, enforces the key type/size policy (ECDSA P-256 today), and
+  // refuses CSRs whose Subject CN doesn't match the requesting agent's
+  // identity (derived from the mTLS peer fingerprint).
+  bytes csr_pem = 1;
+}
+
+message RotateCertificateResponse {
+  // PEM-encoded leaf cert signed by the internal CA, valid for ~90 days.
+  bytes cert_pem = 1;
+  // PEM-encoded CA chain the agent should trust; lets the agent rotate
+  // its trust bundle in the same call (useful when the CA itself rolls).
+  bytes ca_chain_pem = 2;
+  // Convenience for metrics/expiry computation; redundant with the cert.
+  int64 not_after_unix = 3;
+  // SHA-256 of the new leaf, hex-encoded; agent uses this to confirm the
+  // server side observes the same identity it just received.
+  string fingerprint = 4;
+}

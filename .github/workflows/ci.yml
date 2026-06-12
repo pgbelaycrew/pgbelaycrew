@@ -1,0 +1,176 @@
+name: ci
+
+# Single CI workflow covering backend, agent and UI on every push to main
+# and every pull request. Path filters keep each job from running when its
+# module wasn't touched.
+#
+# Security model for this OSS repo:
+#   - permissions: contents: read at the top — narrowest scope by default
+#   - pull_request (NOT pull_request_target) — fork PRs run without secrets
+#   - no third-party action runs unpinned `@master` / `@main`
+#   - dependabot keeps action versions current (.github/dependabot.yml)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# Newer pushes to the same ref cancel older in-flight runs. Releases use a
+# different group key (in release.yml) so they don't get cancelled.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # -------- Change detection -------------------------------------------
+  # Compute which modules a PR touched so module jobs can skip cleanly.
+  # We do this with `git diff` rather than `github.event.pull_request.
+  # changed_files` because that field is the *integer count* of changed
+  # files, not a list — `contains(toJSON(<int>), 'modules/backend')` is
+  # ALWAYS false, which previously skipped every job on every PR. On a
+  # push we run the full matrix (no cheap base to diff against).
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      agent: ${{ steps.filter.outputs.agent }}
+      ui: ${{ steps.filter.outputs.ui }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != "pull_request" ]; then
+            # push (or workflow_dispatch): run the full matrix.
+            { echo "backend=true"; echo "agent=true"; echo "ui=true"; } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --no-tags origin "$BASE_SHA" >/dev/null 2>&1 || true
+          files=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
+          echo "changed files:"; echo "$files"
+          match() { echo "$files" | grep -qE "$1"; }
+          backend=false; agent=false; ui=false
+          if match '^(modules/backend/|modules/ui/src/lib/domain/|proto/)'; then backend=true; fi
+          if match '^(modules/agent/|proto/)'; then agent=true; fi
+          if match '^modules/ui/'; then ui=true; fi
+          # A change to CI itself re-runs everything.
+          if match '^\.github/workflows/'; then backend=true; agent=true; ui=true; fi
+          { echo "backend=$backend"; echo "agent=$agent"; echo "ui=$ui"; } >> "$GITHUB_OUTPUT"
+
+  # -------- Backend (Go + Postgres) ------------------------------------
+  backend:
+    name: backend
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: pgbc
+          POSTGRES_PASSWORD: pgbc
+          POSTGRES_DB: pgbelaycrew_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://pgbc:pgbc@localhost:5432/pgbelaycrew_test?sslmode=disable
+    defaults:
+      run:
+        working-directory: modules/backend
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.25"
+          cache-dependency-path: modules/backend/go.sum
+
+      # Lint (includes gosec, govet, staticcheck via golangci-lint config).
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.12.2
+          working-directory: modules/backend
+
+      # OpenAPI ↔ UI domain types drift check. The UI consumes these
+      # types, so a mismatch here means the frontend will break at runtime.
+      - name: openapi drift
+        run: go run ./scripts/openapi-drift -openapi=openapi/v1.yaml -domain=../ui/src/lib/domain/index.ts
+
+      # Migrations + tests against the real Postgres service container.
+      - name: install goose
+        run: go install github.com/pressly/goose/v3/cmd/goose@latest
+      - name: migrate
+        run: goose -dir migrations postgres "$DATABASE_URL" up
+      - name: test
+        run: go test -race -coverprofile=coverage.out ./...
+
+      # Dependency vulnerability scan. Advisory only — finding here
+      # surfaces in the job log without blocking the build.
+      - name: govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./... || true
+
+      - name: build
+        run: make build
+
+  # -------- Agent (Go) -------------------------------------------------
+  agent:
+    name: agent
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.agent == 'true'
+    defaults:
+      run:
+        working-directory: modules/agent
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.25"
+          cache-dependency-path: modules/agent/go.sum
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.12.2
+          working-directory: modules/agent
+      - name: test
+        run: go test -race -coverprofile=coverage.out ./...
+      - name: govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./... || true
+      - name: build
+        run: make build
+
+  # -------- UI (Vite + Svelte) -----------------------------------------
+  ui:
+    name: ui
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.ui == 'true'
+    defaults:
+      run:
+        working-directory: modules/ui
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: modules/ui/package-lock.json
+      - run: npm ci
+      - run: npm run lint --if-present
+      - run: npm run check --if-present
+      - run: npm run build

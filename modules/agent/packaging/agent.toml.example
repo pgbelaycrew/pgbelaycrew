@@ -1,0 +1,91 @@
+# pgBelayCrew agent example configuration.
+# Copy to /etc/pgbelaycrew/agent.toml and customize.
+
+[console]
+url = "https://console.pgbelaycrew.example.com"
+cert_path = "/etc/pgbelaycrew/agent.crt"
+key_path = "/etc/pgbelaycrew/agent.key"
+ca_path = "/etc/pgbelaycrew/console-ca.pem"
+heartbeat_interval = "10s"
+reconnect_max_backoff = "60s"
+subject_cn = "console.pgbelaycrew.example.com"
+# Optional: route OIDC / enrollment / update traffic through an HTTPS
+# egress proxy. Leave commented unless your network forces it.
+# https_proxy = "http://corp-proxy.internal:3128"
+
+[postgres]
+# Empty DSN → peer auth via Unix socket as `pgbelaycrew_observer`.
+# The agent auto-discovers the live socket: it probes socket_dir, then
+# /var/run/postgresql, /run/postgresql and /tmp for a .s.PGSQL.<port>
+# socket that answers — so the default works on Debian/Ubuntu, RHEL and
+# docker installs without editing this file.
+socket_dir = "/var/run/postgresql"
+observer_role = "pgbelaycrew_observer"
+# data_dir: when empty the agent uses pg_settings.data_directory from
+# its discovery probe (needs the observer role to be able to read the
+# superuser-visibility setting, e.g. via pg_read_all_settings / the
+# pg_monitor role). Pin it explicitly when the observer can't see it —
+# without either, the agent falls back to socket_dir for space +
+# checksum probes, which is wrong on every host where wal-g writes to
+# a separate filesystem from the socket.
+data_dir = "/var/lib/postgresql/data"
+# When peer auth isn't available (PG on a different host or only
+# reachable over the network) supply an explicit DSN. Credentials
+# in the DSN are read once at boot and not echoed to the console.
+# dsn = "postgres://pgbelaycrew_observer@db.internal:5432/postgres?sslmode=require"
+stats_interval = "30s"
+discovery_interval = "5m"
+discovery_cache_ttl = "4m"
+
+[walg]
+binary_path = "/usr/local/bin/wal-g"
+config_file = "/etc/pgbelaycrew/walg.json"
+wrapper_dir = "/var/lib/pgbelaycrew/walg"
+log_dir = "/var/log/pgbelaycrew/walg"
+
+[walg.env]
+WALG_COMPRESSION_METHOD = "zstd"
+WALG_UPLOAD_CONCURRENCY = "8"
+
+[storage]
+disk_temp_path = "/var/lib/pgbelaycrew/tmp"
+backup_space_multiplier = 4.0
+
+[sandbox]
+host_driver_enabled = false
+docker_socket = "/var/run/docker.sock"
+work_dir = "/var/lib/pgbelaycrew/sandbox"
+hard_ttl = "4h"
+gc_interval = "5m"
+
+[metrics]
+listen = "127.0.0.1:9234"
+
+[state]
+path = "/var/lib/pgbelaycrew/agent_state.db"
+
+[logs]
+level = "info"
+format = "json"
+
+[update]
+enabled = false
+url = "https://updates.pgbelaycrew.io/agent/manifest.json"
+cosign_key_path = "/etc/pgbelaycrew/cosign.pub"
+# version_pin = "1.4.2"
+
+[drift]
+mode = "report-only"   # report-only | pause-on-drift | enforce
+
+[restore]
+datadir_safety_multiplier = 2.0
+
+# Optional: declare PostgreSQL bin directories per major version so
+# the upgrade-test restore (sandbox intent + target_pg_version) can
+# launch pg_dumpall / psql binaries that match the destination
+# version. Without this map the agent falls back to PATH lookup,
+# which fails on hosts with only one PG installed.
+#
+# [restore.upgrade.bin_dirs]
+# "15" = "/usr/lib/postgresql/15/bin"
+# "16" = "/usr/lib/postgresql/16/bin"

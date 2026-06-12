@@ -1,0 +1,3880 @@
+openapi: 3.1.0
+info:
+  title: pgBelayCrew Console API
+  version: "1.0.0"
+  description: |
+    Control plane for pgBelayCrew. The same contract drives the SvelteKit UI,
+    the CLI, and any third-party integration.
+
+    All timestamps are RFC 3339 UTC. List endpoints use cursor pagination
+    (`?cursor=…&limit=…`) and return `{ data, next_cursor }`. Errors are
+    RFC 7807 (`application/problem+json`).
+  contact:
+    name: pgBelayCrew maintainers
+servers:
+  - url: http://localhost:8080
+    description: Local development
+  - url: https://console.example.com
+    description: Production (placeholder)
+
+tags:
+  - name: system
+  - name: auth
+  - name: clusters
+  - name: agents
+  - name: storage
+  - name: policies
+  - name: backups
+  - name: verifications
+  - name: restores
+  - name: restore-points
+  - name: configuration
+  - name: findings
+  - name: compliance
+  - name: audit
+  - name: team
+  - name: events
+  - name: approvals
+  - name: webhooks
+
+security:
+  - sessionCookie: []
+
+paths:
+  /api/v1/healthz:
+    get:
+      tags: [system]
+      operationId: system.healthz
+      summary: Liveness probe.
+      security: []
+      responses:
+        "200":
+          description: Healthy.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HealthStatus" }
+
+  /api/v1/readyz:
+    get:
+      tags: [system]
+      operationId: system.readyz
+      summary: Readiness probe.
+      security: []
+      responses:
+        "200":
+          description: Ready.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HealthStatus" }
+        "503":
+          description: Dependency unhealthy.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
+  /api/v1/version:
+    get:
+      tags: [system]
+      operationId: system.version
+      summary: Build metadata.
+      security: []
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VersionInfo" }
+
+  /api/v1/system/info:
+    get:
+      tags: [system]
+      operationId: system.info
+      summary: Runtime metadata (uptime, dependencies).
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/v1/system/health/full:
+    get:
+      tags: [system]
+      operationId: system.healthFull
+      summary: Detailed health by sub-system.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/v1/auth/login:
+    get:
+      tags: [auth]
+      operationId: auth.login
+      summary: Initiate OIDC login.
+      security: []
+      responses:
+        "302":
+          description: Redirect to identity provider.
+
+  /api/v1/auth/callback:
+    get:
+      tags: [auth]
+      operationId: auth.callback
+      summary: OIDC callback. Sets the session cookie.
+      security: []
+      parameters:
+        - name: code
+          in: query
+          required: true
+          schema: { type: string }
+        - name: state
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "302":
+          description: Redirect to UI.
+
+  /api/v1/auth/logout:
+    post:
+      tags: [auth]
+      operationId: auth.logout
+      summary: Revoke the current session.
+      responses:
+        "204":
+          description: Logged out.
+
+  /api/v1/auth/me:
+    get:
+      tags: [auth]
+      operationId: auth.me
+      summary: Current actor profile + roles + scopes.
+      responses:
+        "200":
+          description: Profile.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Me" }
+
+  /api/v1/clusters:
+    get:
+      tags: [clusters]
+      operationId: clusters.list
+      summary: List clusters.
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: criticality
+          in: query
+          schema: { $ref: "#/components/schemas/Criticality" }
+        - name: health
+          in: query
+          schema: { $ref: "#/components/schemas/ClusterHealth" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/Cluster" }
+    post:
+      tags: [clusters]
+      operationId: clusters.create
+      summary: Create a cluster.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ClusterCreate" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Cluster" }
+
+  /api/v1/clusters/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    get:
+      tags: [clusters]
+      operationId: clusters.get
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Cluster" }
+    patch:
+      tags: [clusters]
+      operationId: clusters.update
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ClusterUpdate" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Cluster" }
+    delete:
+      tags: [clusters]
+      operationId: clusters.delete
+      responses:
+        "204":
+          description: Deleted (only if approvals satisfied).
+        "409":
+          description: Approvals missing.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
+  /api/v1/clusters/{id}/deletion-request:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    post:
+      tags: [clusters]
+      operationId: clusters.requestDeletion
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string }
+      responses:
+        "202":
+          description: Approval request created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Cluster" }
+
+  /api/v1/clusters/{id}/cancel-deletion:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    post:
+      tags: [clusters]
+      operationId: clusters.cancelDeletion
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Cluster" }
+
+  /api/v1/clusters/{id}/health:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    get:
+      tags: [clusters]
+      operationId: clusters.health
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ClusterCardKpi" }
+
+  /api/v1/clusters/{id}/agents:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    get:
+      tags: [agents]
+      operationId: clusters.agents
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Agent" }
+
+  /api/v1/clusters/{id}/discovery:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    get:
+      tags: [clusters]
+      operationId: clusters.discovery
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Discovery" }
+
+  /api/v1/clusters/{id}/discover:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    post:
+      tags: [clusters]
+      operationId: clusters.triggerDiscovery
+      responses:
+        "202":
+          description: Triggered.
+
+  /api/v1/clusters/{id}/enroll-token:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    post:
+      tags: [agents]
+      operationId: clusters.enrollToken
+      responses:
+        "201":
+          description: Token issued.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnrollmentToken" }
+
+  /api/v1/agents/{id}/revoke:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [agents]
+      operationId: agents.revoke
+      responses:
+        "204":
+          description: Revoked.
+
+  /api/v1/agents/{id}/config:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    put:
+      tags: [agents]
+      operationId: agents.pushConfig
+      description: >
+        Queue a full agent.toml push for the agent. The agent validates the
+        content (same checks as startup), installs it atomically with a
+        rolling .bak and hot-reloads; a rejected file leaves the agent
+        untouched and the failure surfaces as the command ack / agent event.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [toml]
+              properties:
+                toml: { type: string, maxLength: 262144 }
+      responses:
+        "202":
+          description: Command queued.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  commandId: { type: string, format: uuid }
+
+  /api/v1/agent-events:
+    get:
+      tags: [agents]
+      operationId: agents.events
+      description: >
+        gRPC control-plane event log (agent connect/disconnect, auth
+        failures, command dispatch outcomes), newest first.
+      parameters:
+        - name: clusterId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500 }
+      responses:
+        "200":
+          description: Events.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AgentEvent" }
+
+  /api/v1/storage-backends:
+    get:
+      tags: [storage]
+      operationId: storage.list
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/StorageBackend" }
+    post:
+      tags: [storage]
+      operationId: storage.create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/StorageBackendCreate" }
+      responses:
+        "201":
+          description: Created (probe synchronous).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StorageBackend" }
+
+  /api/v1/storage-backends/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [storage]
+      operationId: storage.get
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StorageBackend" }
+    patch:
+      tags: [storage]
+      operationId: storage.update
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/StorageBackendUpdate" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StorageBackend" }
+    delete:
+      tags: [storage]
+      operationId: storage.delete
+      responses:
+        "204":
+          description: Deleted.
+        "409":
+          description: Referenced by clusters.
+
+  /api/v1/storage-backends/{id}/probe:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [storage]
+      operationId: storage.probe
+      responses:
+        "200":
+          description: Probe result.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StorageProbeResult" }
+
+  /api/v1/storage-backends/{id}/credentials/rotate:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [storage]
+      operationId: storage.rotateStart
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [accessKey, secretKey]
+              properties:
+                accessKey: { type: string }
+                secretKey: { type: string }
+      responses:
+        "202": { description: Rotation initiated. }
+
+  /api/v1/storage-backends/{id}/credentials/promote:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [storage]
+      operationId: storage.rotatePromote
+      responses:
+        "200": { description: Promoted. }
+
+  /api/v1/storage-backends/{id}/credentials/revoke-old:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [storage]
+      operationId: storage.rotateRevoke
+      responses:
+        "200": { description: Old credential revoked. }
+
+  /api/v1/storage-backends/{id}/libsodium-key:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [storage]
+      operationId: storage.libsodiumKey.get
+      description: >
+        Returns metadata (fingerprint, timestamps) for the configured
+        libsodium key. Never returns the key material. 404 when no key
+        is configured.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LibsodiumKeyMeta" }
+        "404": { description: No libsodium key configured. }
+    put:
+      tags: [storage]
+      operationId: storage.libsodiumKey.set
+      description: >
+        Stores (or replaces) the libsodium key for this storage backend.
+        Pass `generate=true` to have the server generate a 32-byte key,
+        or supply your own via `key` (base64). Replacing the key marks
+        backups taken under the previous key unrestorable from this
+        console; operators must keep an off-band copy if they need
+        access to historical backups after a rotation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LibsodiumKeyInput" }
+      responses:
+        "200":
+          description: Key stored.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LibsodiumKeyMeta" }
+    delete:
+      tags: [storage]
+      operationId: storage.libsodiumKey.delete
+      description: >
+        Removes the libsodium key. Subsequent backups will not be
+        encrypted; if a policy still has `encryption=true`, wal-g will
+        fail to start until a new key is configured or the policy flag
+        is cleared.
+      responses:
+        "204": { description: Key removed. }
+        "404": { description: No libsodium key configured. }
+
+  /api/v1/clusters/{id}/policy:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    get:
+      tags: [policies]
+      operationId: policy.get
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Policy" }
+    put:
+      tags: [policies]
+      operationId: policy.put
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PolicyInput" }
+      responses:
+        "200":
+          description: OK (creates v+1).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Policy" }
+
+  /api/v1/clusters/{id}/policy/history:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    get:
+      tags: [policies]
+      operationId: policy.history
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Policy" }
+
+  /api/v1/clusters/{id}/policy/rollback:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    post:
+      tags: [policies]
+      operationId: policy.rollback
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [toVersion]
+              properties:
+                toVersion: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Policy" }
+
+  /api/v1/clusters/{id}/policy/dispatch:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    post:
+      tags: [policies]
+      operationId: policy.dispatch
+      description: |
+        Force a policy.apply push to the cluster's primary agent without
+        modifying the policy. Used after flipping walgManagedBy to console
+        so the rendered walg.json lands immediately.
+      responses:
+        "202":
+          description: Dispatched.
+
+  /api/v1/clusters/{id}/walg-config/preview:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    get:
+      tags: [policies]
+      operationId: walg.preview
+      description: |
+        Returns the redacted walg.json the dispatcher would render for this
+        cluster (storage credentials, prefix, encryption, policy knobs).
+        Secret-bearing values are replaced by sha256:<hex> digests using
+        the same scrub the agent applies before shipping its ConfigSnapshot.
+      responses:
+        "200":
+          description: Rendered walg.json (redacted).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: { type: string }
+
+  /api/v1/clusters/{id}/backups:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    get:
+      tags: [backups]
+      operationId: backups.list
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+        - name: type
+          in: query
+          schema: { $ref: "#/components/schemas/BackupType" }
+        - name: status
+          in: query
+          schema: { $ref: "#/components/schemas/BackupStatus" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/BackupRun" }
+    post:
+      tags: [backups]
+      operationId: backups.create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BackupCreate" }
+      responses:
+        "202":
+          description: Queued.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BackupRun" }
+
+  /api/v1/backups/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [backups]
+      operationId: backups.get
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BackupRun" }
+    delete:
+      tags: [backups]
+      operationId: backups.delete
+      responses:
+        "204": { description: Deleted (multi-approval required). }
+        "409": { description: Referenced or pending approvals. }
+
+  /api/v1/backups/{id}/abort:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [backups]
+      operationId: backups.abort
+      responses:
+        "202": { description: Abort requested. }
+
+  /api/v1/clusters/{id}/wal-status:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    get:
+      tags: [backups]
+      operationId: backups.walStatus
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WalArchiveStatus" }
+
+  /api/v1/clusters/{id}/verifications:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    get:
+      tags: [verifications]
+      operationId: verifications.list
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/VerificationRun" }
+    post:
+      tags: [verifications]
+      operationId: verifications.create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [level]
+              properties:
+                level: { $ref: "#/components/schemas/VerificationLevel" }
+                backupId: { type: string, format: uuid, nullable: true }
+      responses:
+        "202":
+          description: Queued.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VerificationRun" }
+
+  /api/v1/verifications/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [verifications]
+      operationId: verifications.get
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VerificationRun" }
+
+  /api/v1/verifications/{id}/abort:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [verifications]
+      operationId: verifications.abort
+      responses:
+        "202": { description: Abort requested. }
+
+  /api/v1/verifications/{id}/attestation:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [verifications]
+      operationId: verifications.attestation
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Attestation" }
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+
+  /api/v1/clusters/{id}/health/backup-score:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    get:
+      tags: [verifications]
+      operationId: verifications.score
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BackupScore" }
+
+  /api/v1/clusters/{id}/verification-scenarios:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    get:
+      tags: [verifications]
+      operationId: verification.scenarios.get
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VerificationScenarios" }
+    put:
+      tags: [verifications]
+      operationId: verification.scenarios.put
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VerificationScenarios" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VerificationScenarios" }
+
+  /api/v1/clusters/{id}/assertions:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    get:
+      tags: [verifications]
+      operationId: assertions.list
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/VerificationAssertion" }
+    post:
+      tags: [verifications]
+      operationId: assertions.create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VerificationAssertion" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VerificationAssertion" }
+
+  /api/v1/clusters/{id}/assertions/{aid}:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+      - name: aid
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [verifications]
+      operationId: assertions.update
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VerificationAssertion" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VerificationAssertion" }
+    delete:
+      tags: [verifications]
+      operationId: assertions.delete
+      responses:
+        "204": { description: Deleted. }
+
+  /api/v1/clusters/{id}/restores:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    get:
+      tags: [restores]
+      operationId: restores.list
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/RestoreRun" }
+    post:
+      tags: [restores]
+      operationId: restores.create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RestoreCreate" }
+      responses:
+        "202":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RestoreRun" }
+
+  /api/v1/restores/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [restores]
+      operationId: restores.get
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RestoreRun" }
+
+  /api/v1/restores/{id}/logs:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: after
+        in: query
+        required: false
+        description: Cursor — return only entries with seq greater than this value.
+        schema: { type: integer, minimum: 0, default: 0 }
+      - name: limit
+        in: query
+        required: false
+        schema: { type: integer, minimum: 1, maximum: 5000, default: 1000 }
+    get:
+      tags: [restores]
+      operationId: restores.logs
+      responses:
+        "200":
+          description: A page of streamed agent log lines for the run.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/RestoreLogLine" }
+                  next_cursor: { type: integer, description: Largest seq in this page. }
+
+  /api/v1/restores/{id}/precheck:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [restores]
+      operationId: restores.precheck
+      responses:
+        "200":
+          description: Pre-check report.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/v1/restores/{id}/approve:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [restores]
+      operationId: restores.approve
+      responses:
+        "200":
+          description: Approval recorded.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RestoreRun" }
+
+  /api/v1/restores/{id}/abort:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [restores]
+      operationId: restores.abort
+      responses:
+        "202": { description: Abort requested. }
+
+  /api/v1/restores/{id}/promote:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [restores]
+      operationId: restores.promote
+      responses:
+        "202": { description: Promotion started. }
+
+  /api/v1/restores/{id}/extend:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [restores]
+      operationId: restores.extend
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [hours]
+              properties:
+                hours: { type: integer, minimum: 1, maximum: 24 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RestoreRun" }
+
+  /api/v1/restores/{id}/connection:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [restores]
+      operationId: restores.connection
+      responses:
+        "200":
+          description: Sandbox DSN + read-only credentials.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SandboxConnection" }
+
+  /api/v1/restores/{id}/copy-back:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [restores]
+      operationId: restores.copyBack
+      responses:
+        "202": { description: Copy-back triggered. }
+
+  /api/v1/clusters/{id}/upgrade-tests:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [restores]
+      operationId: restores.upgradeTests.list
+      summary: Latest upgrade-test result per target PG version for this cluster.
+      description: |
+        Compliance-evidence convenience: returns the most recent upgrade
+        test for each (cluster, targetPgVersion) pair, with overall
+        pass/fail. Drives the cluster dashboard's "Upgrade tests" panel
+        and is consumable as audit evidence.
+      responses:
+        "200":
+          description: Per-target latest upgrade test.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/UpgradeTestSummary" }
+
+  /api/v1/clusters/{id}/restore-points:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    get:
+      tags: [restore-points]
+      operationId: restorePoints.list
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/RestorePoint" }
+    post:
+      tags: [restore-points]
+      operationId: restorePoints.create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RestorePointCreate" }
+      responses:
+        "202":
+          description: Creating.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RestorePoint" }
+
+  /api/v1/restore-points/{rpid}:
+    parameters:
+      - name: rpid
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [restore-points]
+      operationId: restorePoints.get
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RestorePoint" }
+    delete:
+      tags: [restore-points]
+      operationId: restorePoints.delete
+      responses:
+        "204": { description: Deleted. }
+
+  /api/v1/restore-points/{rpid}/extend:
+    parameters:
+      - name: rpid
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [restore-points]
+      operationId: restorePoints.extend
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [days]
+              properties:
+                days: { type: integer, minimum: 1, maximum: 90 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RestorePoint" }
+
+  /api/v1/restore-points/{rpid}/verify:
+    parameters:
+      - name: rpid
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [restore-points]
+      operationId: restorePoints.verify
+      responses:
+        "202": { description: Verification queued. }
+
+  /api/v1/restore-points/{rpid}/revert:
+    parameters:
+      - name: rpid
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [restore-points]
+      operationId: restorePoints.revert
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [strategy]
+              properties:
+                strategy:
+                  type: string
+                  enum: [revert-explore, revert-with-preserve, revert-complete]
+                dryRun: { type: boolean, default: false }
+                verbatim: { type: string, nullable: true }
+      responses:
+        "202":
+          description: Revert workflow created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RestoreRun" }
+
+  /api/v1/restore-points/{rpid}/acknowledge:
+    parameters:
+      - name: rpid
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [restore-points]
+      operationId: restorePoints.acknowledge
+      summary: |
+        Soft-delete an expired/consumed restore point: stamps acknowledged_at
+        on the row so it disappears from cluster listings while keeping the
+        history queryable for audit.
+      responses:
+        "204":
+          description: Acknowledged.
+        "404":
+          description: Not found.
+
+  /api/v1/restore-points/{rpid}/diff:
+    parameters:
+      - name: rpid
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [restore-points]
+      operationId: restorePoints.diff
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/v1/integrations/webhooks/restore-point:
+    post:
+      tags: [restore-points, webhooks]
+      operationId: integrations.webhookRestorePoint
+      summary: Create a restore point from CI/CD via service token.
+      security:
+        - serviceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RestorePointCreate" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RestorePoint" }
+
+  /api/v1/webhook-tokens:
+    post:
+      tags: [webhooks]
+      operationId: webhookTokens.create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, scopes]
+              properties:
+                name: { type: string }
+                clusterId: { type: string, format: uuid, nullable: true }
+                scopes:
+                  type: array
+                  items: { type: string }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string, format: uuid }
+                  token: { type: string, description: "Shown once." }
+
+  /api/v1/webhook-tokens/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      tags: [webhooks]
+      operationId: webhookTokens.revoke
+      responses:
+        "204": { description: Revoked. }
+
+  /api/v1/config-profiles:
+    get:
+      tags: [configuration]
+      operationId: configProfiles.list
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ConfigProfile" }
+    post:
+      tags: [configuration]
+      operationId: configProfiles.create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConfigProfile" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConfigProfile" }
+
+  /api/v1/clusters/{id}/configuration:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    get:
+      tags: [configuration]
+      operationId: config.get
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ClusterConfiguration" }
+
+  /api/v1/clusters/{id}/configuration/history:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    get:
+      tags: [configuration]
+      operationId: config.history
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ClusterConfiguration" }
+
+  /api/v1/clusters/{id}/configuration/audit:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    post:
+      tags: [configuration]
+      operationId: config.audit
+      responses:
+        "202": { description: Audit queued. }
+
+  /api/v1/clusters/{id}/configuration/propose:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    post:
+      tags: [configuration]
+      operationId: config.propose
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                profileId: { type: string, format: uuid, nullable: true }
+                overrides: { type: object, additionalProperties: true }
+      responses:
+        "200":
+          description: Proposal.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/v1/clusters/{id}/configuration/dry-run:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    post:
+      tags: [configuration]
+      operationId: config.dryRun
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        "200":
+          description: Dry-run report.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/v1/clusters/{id}/configuration/apply:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    post:
+      tags: [configuration]
+      operationId: config.apply
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        "202":
+          description: Apply queued. Idempotency-Key required.
+
+  /api/v1/clusters/{id}/configuration/rollback:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    post:
+      tags: [configuration]
+      operationId: config.rollback
+      parameters:
+        - name: to_version
+          in: query
+          schema: { type: integer }
+      responses:
+        "202": { description: Rollback queued. }
+
+  /api/v1/clusters/{id}/findings:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    get:
+      tags: [findings]
+      operationId: findings.list
+      parameters:
+        - name: severity
+          in: query
+          schema: { $ref: "#/components/schemas/FindingSeverity" }
+        - name: status
+          in: query
+          schema: { $ref: "#/components/schemas/FindingStatus" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Finding" }
+
+  /api/v1/clusters/{id}/findings/{fid}:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+      - name: fid
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [findings]
+      operationId: findings.update
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { $ref: "#/components/schemas/FindingStatus" }
+                note: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Finding" }
+
+  /api/v1/clusters/{id}/drift-events:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    get:
+      tags: [findings]
+      operationId: drift.list
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/DriftEvent" }
+
+  /api/v1/clusters/{id}/drift-events/{did}/resolve:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+      - name: did
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [findings]
+      operationId: drift.resolve
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { type: string, enum: [adopt, enforce] }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DriftEvent" }
+
+  /api/v1/clusters/{id}/configuration/score:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    get:
+      tags: [configuration]
+      operationId: config.score
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConfigScore" }
+
+  /api/v1/audit-log:
+    get:
+      tags: [audit]
+      operationId: audit.list
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+        - name: actor
+          in: query
+          schema: { type: string }
+        - name: action
+          in: query
+          schema: { type: string }
+        - name: resource_type
+          in: query
+          schema: { type: string }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - name: format
+          in: query
+          schema: { type: string, enum: [json, csv] }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/AuditEntry" }
+            text/csv:
+              schema: { type: string }
+
+  /api/v1/audit-log/verify:
+    get:
+      tags: [audit]
+      operationId: audit.verify
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { type: boolean }
+                  brokenAtId: { type: integer, nullable: true }
+
+  /api/v1/compliance/frameworks:
+    get:
+      tags: [compliance]
+      operationId: compliance.frameworks
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ComplianceFrameworkInfo" }
+
+  /api/v1/compliance/controls:
+    get:
+      tags: [compliance]
+      operationId: compliance.controls.list
+      parameters:
+        - name: framework
+          in: query
+          schema: { $ref: "#/components/schemas/ComplianceFramework" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ComplianceControl" }
+
+  /api/v1/compliance/controls/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [compliance]
+      operationId: compliance.controls.get
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ComplianceControl" }
+
+  /api/v1/compliance/controls/{id}/evaluate:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [compliance]
+      operationId: compliance.controls.evaluate
+      responses:
+        "202": { description: Re-evaluation queued. }
+
+  /api/v1/compliance/controls/{id}/waiver:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [compliance]
+      operationId: compliance.controls.waiver
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason, expiresAt]
+              properties:
+                reason: { type: string }
+                expiresAt: { type: string, format: date-time }
+      responses:
+        "201":
+          description: Granted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ComplianceWaiver" }
+
+  /api/v1/compliance/waivers/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      tags: [compliance]
+      operationId: compliance.waivers.delete
+      responses:
+        "204": { description: Revoked. }
+
+  /api/v1/compliance/gaps:
+    get:
+      tags: [compliance]
+      operationId: compliance.gaps.list
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/ComplianceGap" }
+
+  /api/v1/compliance/gaps/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [compliance]
+      operationId: compliance.gaps.update
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                snoozedUntil: { type: string, format: date-time, nullable: true }
+                resolved: { type: boolean }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ComplianceGap" }
+
+  /api/v1/compliance/history:
+    get:
+      tags: [compliance]
+      operationId: compliance.history
+      parameters:
+        - name: days
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 365, default: 90 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ComplianceHistoryDay" }
+
+  /api/v1/compliance/ticker:
+    get:
+      tags: [compliance]
+      operationId: compliance.ticker
+      parameters:
+        - name: since
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ComplianceTickerEvent" }
+
+  /api/v1/compliance/bundles:
+    post:
+      tags: [compliance]
+      operationId: compliance.bundles.create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [period]
+              properties:
+                framework: { $ref: "#/components/schemas/ComplianceFramework" }
+                period: { type: string, example: "2026-Q2" }
+                clusterId: { type: string, format: uuid, nullable: true }
+      responses:
+        "201":
+          description: Bundle generated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BundleManifest" }
+
+  /api/v1/compliance/bundles/{id}/download:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [compliance]
+      operationId: compliance.bundles.download
+      parameters:
+        - name: token
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Bundle ZIP.
+          content:
+            application/zip:
+              schema: { type: string, format: binary }
+
+  /api/v1/team/members:
+    get:
+      tags: [team]
+      operationId: team.members.list
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/TeamMember" }
+
+  /api/v1/team/members/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [team]
+      operationId: team.members.update
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role: { $ref: "#/components/schemas/TeamRole" }
+                status: { $ref: "#/components/schemas/TeamMemberStatus" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TeamMember" }
+    delete:
+      tags: [team]
+      operationId: team.members.delete
+      responses:
+        "204": { description: Removed (audit retained). }
+
+  /api/v1/team/invites:
+    post:
+      tags: [team]
+      operationId: team.invites.create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, role]
+              properties:
+                email: { type: string, format: email }
+                role: { $ref: "#/components/schemas/TeamRole" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TeamInvite" }
+
+  /api/v1/team/invites/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      tags: [team]
+      operationId: team.invites.delete
+      responses:
+        "204": { description: Revoked. }
+
+  /api/v1/team/invites/accept:
+    post:
+      tags: [team]
+      operationId: team.invites.accept
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TeamMember" }
+
+  /api/v1/approvals:
+    get:
+      tags: [approvals]
+      operationId: approvals.list
+      parameters:
+        - name: pending
+          in: query
+          schema: { type: string, enum: [me] }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ApprovalRequest" }
+
+  /api/v1/approvals/{id}/decide:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [approvals]
+      operationId: approvals.decide
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [approve, reject] }
+                note: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApprovalRequest" }
+
+  /api/v1/events:
+    get:
+      tags: [events]
+      operationId: events.sse
+      summary: Multiplexed Server-Sent Events stream.
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          schema: { type: string }
+      responses:
+        "200":
+          description: SSE stream.
+          content:
+            text/event-stream:
+              schema: { type: string }
+
+  /api/v1/webhook-destinations:
+    get:
+      tags: [webhooks]
+      operationId: webhookDestinations.list
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/WebhookDestination" }
+    post:
+      tags: [webhooks]
+      operationId: webhookDestinations.create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WebhookDestinationCreate" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WebhookDestination" }
+
+  /api/v1/webhook-destinations/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [webhooks]
+      operationId: webhookDestinations.update
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WebhookDestinationCreate" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WebhookDestination" }
+    delete:
+      tags: [webhooks]
+      operationId: webhookDestinations.delete
+      responses:
+        "204": { description: Deleted. }
+
+  /api/v1/webhook-destinations/{id}/test:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [webhooks]
+      operationId: webhookDestinations.test
+      responses:
+        "202": { description: Test event queued. }
+
+  /api/v1/webhook-destinations/{id}/deliveries:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [webhooks]
+      operationId: webhookDestinations.deliveries
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/WebhookDelivery" }
+
+  /api/v1/webhook-deliveries/{id}/retry:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [webhooks]
+      operationId: webhookDeliveries.retry
+      responses:
+        "202": { description: Retry queued. }
+
+  /api/v1/email-destinations:
+    get:
+      tags: [webhooks]
+      operationId: emailDestinations.list
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/EmailDestination" } }
+    post:
+      tags: [webhooks]
+      operationId: emailDestinations.create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EmailDestination" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EmailDestination" }
+
+  /api/v1/email-destinations/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [webhooks]
+      operationId: emailDestinations.update
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EmailDestination" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EmailDestination" }
+    delete:
+      tags: [webhooks]
+      operationId: emailDestinations.delete
+      responses:
+        "204": { description: Deleted. }
+
+  # ----------------------------------------------------------------------
+  # Admin / system endpoints. These were previously implemented in
+  # router.go but absent from the spec — so the README's claim that
+  # "drift between the two is blocked at CI" was misleading. Adding them
+  # here closes the gap and the openapi-drift CI check will fail on any
+  # future divergence.
+  # ----------------------------------------------------------------------
+
+  /api/v1/seal/status:
+    get:
+      tags: [seal]
+      operationId: seal.status
+      summary: Returns the seal manager state (uninitialized | sealed | unsealed).
+      description: Public — the SPA polls this before login. Never returns secrets.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/v1/seal/init:
+    post:
+      tags: [seal]
+      operationId: seal.init
+      summary: First-boot init flow. Generates the master key and wraps it under the operator's password.
+      description: Admin-only. Refused if the system is not in `uninitialized` state.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: { type: string, minLength: 14 }
+      responses:
+        "200": { description: OK }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: System already initialised.
+
+  /api/v1/seal/unseal:
+    post:
+      tags: [seal]
+      operationId: seal.unseal
+      summary: Unwrap the master key into in-memory state using the operator's password.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: { type: string }
+      responses:
+        "200": { description: OK }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/seal/seal:
+    post:
+      tags: [seal]
+      operationId: seal.seal
+      summary: Force-seal — discard the in-memory master key (operations resume after Unseal).
+      responses:
+        "200": { description: OK }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/master-keys/rotate:
+    post:
+      tags: [seal]
+      operationId: masterKeys.rotate
+      summary: Begin a master-key rotation. Requires one approval from another admin before Execute.
+      responses:
+        "202":
+          description: Rotation request opened.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/master-keys/revoke:
+    post:
+      tags: [seal]
+      operationId: masterKeys.revoke
+      summary: Begin a master-key revocation (compromised key). Requires one approval from another admin.
+      responses:
+        "202": { description: Revoke request opened. }
+
+  /api/v1/master-keys/rotations:
+    get:
+      tags: [seal]
+      operationId: masterKeys.listRotations
+      summary: List master-key rotation jobs (history + in-flight).
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: array, items: { type: object, additionalProperties: true } }
+
+  /api/v1/master-keys/rotations/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+    get:
+      tags: [seal]
+      operationId: masterKeys.getRotation
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/master-keys/rotations/{id}/execute:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+    post:
+      tags: [seal]
+      operationId: masterKeys.executeRotation
+      summary: Execute the approved rotation (re-encrypt every wrapped blob under the new key).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: { type: string }
+      responses:
+        "202": { description: Rotation running. }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/pki/ca:
+    get:
+      tags: [pki]
+      operationId: pki.listCAs
+      summary: List the internal CA generations (active, pending, retiring, …).
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: array, items: { type: object, additionalProperties: true } }
+
+  /api/v1/pki/ca/rollover:
+    post:
+      tags: [pki]
+      operationId: pki.beginRollover
+      summary: Begin a CA rollover. Requires one approval from another admin.
+      responses:
+        "202": { description: Rollover request opened. }
+
+  /api/v1/pki/ca/revoke:
+    post:
+      tags: [pki]
+      operationId: pki.beginRevoke
+      summary: Begin a CA revocation. Requires one approval from another admin.
+      responses:
+        "202": { description: Revoke request opened. }
+
+  /api/v1/pki/ca/rotations:
+    get:
+      tags: [pki]
+      operationId: pki.listRotations
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: array, items: { type: object, additionalProperties: true } }
+
+  /api/v1/pki/ca/rotations/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+    get:
+      tags: [pki]
+      operationId: pki.getRotation
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/pki/ca/rotations/{id}/execute:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+    post:
+      tags: [pki]
+      operationId: pki.executeRotation
+      responses:
+        "202": { description: Rotation running. }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/pki/ca/rotations/{id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+    post:
+      tags: [pki]
+      operationId: pki.cancelRotation
+      responses:
+        "200": { description: Cancelled. }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/agents/enroll:
+    post:
+      tags: [agents]
+      operationId: agents.enroll
+      summary: Agent enrollment endpoint — public; the agent presents an enrollment token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string }
+                hostname: { type: string }
+                machineId: { type: string }
+                csrPem: { type: string }
+      responses:
+        "200":
+          description: Enrolment succeeded; cert returned in body.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/storage-backends/usage:
+    get:
+      tags: [storage]
+      operationId: storageBackends.usage
+      summary: Aggregated usage stats per backend (object count, bytes used).
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: array, items: { type: object, additionalProperties: true } }
+
+  /api/v1/storage-backends/{id}/objects:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+    get:
+      tags: [storage]
+      operationId: storageBackends.objects
+      summary: Paginated read-only listing of bucket objects.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/clusters/{id}/configuration/effective:
+    parameters:
+      - $ref: "#/components/parameters/ClusterId"
+    get:
+      tags: [config]
+      operationId: clusters.configuration.effective
+      summary: Effective cluster config — baseline + applied overrides + drift status.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/v1/configuration/advisor/rules:
+    get:
+      tags: [config]
+      operationId: configuration.advisor.rules
+      summary: List the advisor rule catalogue.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: array, items: { type: object, additionalProperties: true } }
+
+  /api/v1/config-profiles/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+    patch:
+      tags: [config]
+      operationId: configProfiles.update
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [config]
+      operationId: configProfiles.delete
+      responses:
+        "204": { description: Deleted. }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/restores/{id}/sandbox:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+    get:
+      tags: [restores]
+      operationId: restores.sandboxPing
+      summary: Ping the sandbox (proves it's reachable + hasn't TTL-expired).
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/v1/restores/{id}/sandbox/destroy:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+    post:
+      tags: [restores]
+      operationId: restores.sandboxDestroy
+      summary: Tear the sandbox down before its TTL.
+      responses:
+        "200": { description: OK }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/restores/{id}/sandbox/query:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+    post:
+      tags: [restores]
+      operationId: restores.sandboxQuery
+      summary: Run a read-only SQL query against the sandbox.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sql]
+              properties:
+                sql: { type: string }
+      responses:
+        "200":
+          description: Result rows.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/v1/restores/{id}/tables:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+    get:
+      tags: [restores]
+      operationId: restores.listSandboxTables
+      summary: List tables in the sandbox.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: array, items: { type: object, additionalProperties: true } }
+
+  /api/v1/restores/{id}/tables/{qname}/sql:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+      - name: qname
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [restores]
+      operationId: restores.exportSandboxTable
+      summary: Export a sandbox table as INSERT … SQL.
+      responses:
+        "200":
+          description: text/sql body.
+          content:
+            text/sql: {}
+
+  /api/v1/compliance/evaluate:
+    post:
+      tags: [compliance]
+      operationId: compliance.evaluate
+      summary: Re-evaluate every control across every cluster (admin-only).
+      responses:
+        "202": { description: Evaluation enqueued. }
+
+  /api/v1/compliance/matrix:
+    get:
+      tags: [compliance]
+      operationId: compliance.matrix
+      summary: Per-(cluster, control) latest evaluation grid.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: array, items: { type: object, additionalProperties: true } }
+
+  /api/v1/compliance/attestations:
+    get:
+      tags: [compliance]
+      operationId: compliance.attestations
+      summary: List signed attestations across all clusters.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: array, items: { type: object, additionalProperties: true } }
+
+components:
+  parameters:
+    ClusterId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    # Generic UUID path parameter — used by every endpoint whose URL
+    # ends in /{id} but isn't a cluster (rotations, restore points,
+    # config profiles, sandbox runs, …).
+    ResourceId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Cursor:
+      name: cursor
+      in: query
+      schema: { type: string }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+  responses:
+    # Centralised RFC 7807 problem responses so every operationId can
+    # reference them rather than redefining the body shape inline.
+    # Bodies are application/problem+json, matching internal/api/apierr.
+    Unauthorized:
+      description: Authentication required or session expired.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Forbidden:
+      description: Authenticated, but lacks the permission for this action.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    NotFound:
+      description: Resource does not exist (or is hidden by soft-delete).
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Conflict:
+      description: Resource state conflicts with the request.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    TooManyRequests:
+      description: Rate limit exceeded — typically the per-IP auth bucket.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    ServiceUnavailable:
+      description: System is sealed or otherwise temporarily unable to serve the request.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: pgbc_session
+    serviceToken:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
+  schemas:
+    HealthStatus:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [ok] }
+    VersionInfo:
+      type: object
+      required: [version, commit, buildDate]
+      properties:
+        version: { type: string }
+        commit: { type: string }
+        buildDate: { type: string }
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              pointer: { type: string }
+              code: { type: string }
+              detail: { type: string }
+    Page:
+      type: object
+      properties:
+        data:
+          type: array
+          items: { type: object }
+        next_cursor: { type: string, nullable: true }
+
+    Criticality:
+      type: string
+      enum: [critical, high, medium, low]
+    ClusterHealth:
+      type: string
+      enum: [healthy, warning, critical, unknown]
+    AgentStatus:
+      type: string
+      enum: [online, offline, degraded]
+    AgentRole:
+      type: string
+      enum: [primary, replica]
+
+    Cluster:
+      type: object
+      required: [id, name, criticality, rtoTargetSeconds, rpoTargetSeconds, health, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        description: { type: string }
+        criticality: { $ref: "#/components/schemas/Criticality" }
+        pgVersion: { type: string }
+        extensions:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              version: { type: string }
+        sizeBytes: { type: integer, format: int64 }
+        storageBackendId: { type: string, format: uuid, nullable: true }
+        schedule: { type: string }
+        rtoTargetSeconds: { type: integer }
+        rpoTargetSeconds: { type: integer }
+        rtoMeasuredSeconds: { type: integer, nullable: true }
+        rpoMeasuredSeconds: { type: integer, nullable: true }
+        health: { $ref: "#/components/schemas/ClusterHealth" }
+        lastBackupAt: { type: string, format: date-time, nullable: true }
+        nextBackupAt: { type: string, format: date-time, nullable: true }
+        createdAt: { type: string, format: date-time }
+        pendingDeletion: { allOf: [{ $ref: "#/components/schemas/ClusterDeletionRequest" }], nullable: true }
+        walgManagedBy:
+          type: string
+          enum: [operator, console]
+          description: |
+            Who owns /etc/pgbelaycrew/walg.json on the agent. "console"
+            (default for new clusters) makes the dispatcher render the
+            whole file (storage credentials, prefix, encryption key,
+            policy knobs) on every policy.apply and the agent
+            overwrites verbatim. "operator" keeps the file under
+            host-side control; the console only merges policy-level
+            WALG_* keys.
+
+    ClusterDeletionRequest:
+      type: object
+      required: [requestedBy, requestedAt]
+      properties:
+        requestedBy: { type: string }
+        requestedAt: { type: string, format: date-time }
+        reason: { type: string, nullable: true }
+
+    ClusterCreate:
+      type: object
+      required: [name, criticality, rtoTargetSeconds, rpoTargetSeconds]
+      properties:
+        name: { type: string }
+        description: { type: string }
+        criticality: { $ref: "#/components/schemas/Criticality" }
+        rtoTargetSeconds: { type: integer, minimum: 1 }
+        rpoTargetSeconds: { type: integer, minimum: 0 }
+        storageBackendId: { type: string, format: uuid, nullable: true }
+
+    ClusterUpdate:
+      type: object
+      properties:
+        name: { type: string }
+        description: { type: string }
+        criticality: { $ref: "#/components/schemas/Criticality" }
+        rtoTargetSeconds: { type: integer, minimum: 1 }
+        rpoTargetSeconds: { type: integer, minimum: 0 }
+        walgManagedBy:
+          type: string
+          enum: [operator, console]
+          description: |
+            Toggle walg.json ownership. Flipping operator→console makes the
+            next policy.apply ship a console-rendered file that overwrites
+            whatever's on the agent's disk. Switch back to operator if the
+            host needs to own walg.json again.
+
+    ClusterCardKpi:
+      type: object
+      properties:
+        rpo:
+          type: object
+          properties:
+            value: { type: integer, nullable: true }
+            ok: { type: boolean }
+        rto:
+          type: object
+          properties:
+            value: { type: integer, nullable: true }
+            ok: { type: boolean }
+
+    Agent:
+      type: object
+      required: [id, clusterId, hostname, role, status, fingerprint, enrolledAt]
+      properties:
+        id: { type: string, format: uuid }
+        clusterId: { type: string, format: uuid }
+        hostname: { type: string }
+        role: { $ref: "#/components/schemas/AgentRole" }
+        version: { type: string }
+        status: { $ref: "#/components/schemas/AgentStatus" }
+        fingerprint: { type: string }
+        lastSeenAt: { type: string, format: date-time, nullable: true }
+        enrolledAt: { type: string, format: date-time }
+
+    AgentEvent:
+      description: >
+        One gRPC control-plane lifecycle event (agent connect/disconnect,
+        auth failure, command dispatch outcome) from the console's event log.
+      type: object
+      required: [id, type, occurredAt, payload]
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string }
+        clusterId: { type: string, format: uuid, nullable: true }
+        occurredAt: { type: string, format: date-time }
+        payload: { type: object, additionalProperties: true }
+
+    Discovery:
+      type: object
+      additionalProperties: true
+
+    EnrollmentToken:
+      type: object
+      required: [token, expiresAt]
+      properties:
+        token: { type: string }
+        expiresAt: { type: string, format: date-time }
+
+    StorageType:
+      type: string
+      enum: [s3, gcs, azure]
+    StorageProvider:
+      type: string
+      enum: [aws, scaleway, ovh, minio, cloudflare-r2, gcp, azure, other]
+    StorageStatus:
+      type: string
+      enum: [connected, degraded, inaccessible, unknown]
+
+    StorageBackend:
+      type: object
+      required: [id, name, type, provider, region, bucket, status]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        type: { $ref: "#/components/schemas/StorageType" }
+        provider: { $ref: "#/components/schemas/StorageProvider" }
+        endpoint: { type: string, nullable: true }
+        region: { type: string }
+        bucket: { type: string }
+        versioning: { type: boolean }
+        objectLock: { type: boolean }
+        status: { $ref: "#/components/schemas/StorageStatus" }
+        lastCheckedAt: { type: string, format: date-time, nullable: true }
+        clustersUsing:
+          type: array
+          items: { type: string, format: uuid }
+
+    StorageBackendCreate:
+      type: object
+      required: [name, type, provider, region, bucket, accessKey, secretKey]
+      properties:
+        name: { type: string }
+        type: { $ref: "#/components/schemas/StorageType" }
+        provider: { $ref: "#/components/schemas/StorageProvider" }
+        endpoint: { type: string }
+        region: { type: string }
+        bucket: { type: string }
+        accessKey: { type: string }
+        secretKey: { type: string }
+
+    StorageBackendUpdate:
+      type: object
+      properties:
+        name: { type: string }
+        endpoint: { type: string }
+        region: { type: string }
+        bucket: { type: string }
+
+    StorageProbeResult:
+      type: object
+      required: [status]
+      properties:
+        status: { $ref: "#/components/schemas/StorageStatus" }
+        latencyMs: { type: integer, nullable: true }
+        versioning: { type: boolean, nullable: true }
+        objectLock: { type: boolean, nullable: true }
+        error: { type: string, nullable: true }
+
+    Policy:
+      type: object
+      required: [clusterId, version, fullSchedule, retentionDays, retentionMinFulls, compression, encryption, appliedAt, appliedBy]
+      properties:
+        clusterId: { type: string, format: uuid }
+        version: { type: integer }
+        fullSchedule: { type: string }
+        deltaSchedule: { type: string, nullable: true }
+        retentionDays: { type: integer, minimum: 1 }
+        retentionMinFulls: { type: integer, minimum: 1 }
+        compression: { type: string, enum: [zstd, lz4, none] }
+        encryption: { type: boolean }
+        appliedAt: { type: string, format: date-time }
+        appliedBy: { type: string }
+        notes: { type: string }
+
+    LibsodiumKeyMeta:
+      type: object
+      required: [storageBackendId, fingerprint, createdAt]
+      properties:
+        storageBackendId: { type: string, format: uuid }
+        fingerprint:
+          type: string
+          description: SHA-256 of the key bytes, hex-encoded. Stable identifier.
+        createdAt: { type: string, format: date-time }
+        createdBy:
+          type: string
+          format: uuid
+          nullable: true
+          description: User that set the key, or null when set out-of-band.
+        rotatedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Set when the key was replaced (UPSERT). null on first set.
+
+    LibsodiumKeyInput:
+      type: object
+      description: >
+        Exactly one of `generate` or `key` must be set.
+      properties:
+        generate:
+          type: boolean
+          description: When true, server generates a fresh 32-byte key.
+        key:
+          type: string
+          description: >
+            Base64-encoded 32-byte key. Used to migrate an existing
+            wal-g libsodium key into the console.
+
+    PolicyInput:
+      type: object
+      description: >
+        Partial-update shape. Omitted fields inherit from the current
+        active policy; on a brand-new cluster the body must supply
+        fullSchedule, retentionDays, retentionMinFulls and compression
+        (enforced by the handler with a 422 response).
+      properties:
+        fullSchedule: { type: string }
+        deltaSchedule: { type: string, nullable: true }
+        retentionDays: { type: integer, minimum: 1 }
+        retentionMinFulls: { type: integer, minimum: 1 }
+        compression: { type: string, enum: [zstd, lz4, none] }
+        encryption: { type: boolean }
+        notes: { type: string }
+
+    BackupType:
+      type: string
+      enum: [full, delta, wal]
+    BackupStatus:
+      type: string
+      enum: [queued, running, success, failed, aborted]
+
+    BackupRun:
+      type: object
+      required: [id, clusterId, type, status, startedAt, sizeBytes, lsnStart, walgBackupName, sha256, storageBackendId]
+      properties:
+        id: { type: string, format: uuid }
+        clusterId: { type: string, format: uuid }
+        type: { $ref: "#/components/schemas/BackupType" }
+        status: { $ref: "#/components/schemas/BackupStatus" }
+        startedAt: { type: string, format: date-time }
+        completedAt: { type: string, format: date-time, nullable: true }
+        durationSeconds: { type: integer, nullable: true }
+        sizeBytes: { type: integer, format: int64 }
+        lsnStart: { type: string }
+        lsnEnd: { type: string, nullable: true }
+        walgBackupName: { type: string }
+        sha256: { type: string }
+        storageBackendId: { type: string, format: uuid }
+        progress:
+          type: object
+          additionalProperties: true
+
+    BackupCreate:
+      type: object
+      required: [type]
+      properties:
+        type: { $ref: "#/components/schemas/BackupType" }
+        reason: { type: string }
+
+    WalArchiveStatus:
+      type: object
+      properties:
+        clusterId: { type: string, format: uuid }
+        lastArchivedLsn: { type: string, nullable: true }
+        lastArchivedAt: { type: string, format: date-time, nullable: true }
+        failedCount24h: { type: integer }
+
+    VerificationLevel:
+      type: string
+      enum: [L1, L2, L3, L4]
+    VerificationStatus:
+      type: string
+      enum: [queued, running, success, failed]
+    SandboxDriver:
+      type: string
+      enum: [docker, k8s, ec2, host]
+    AssertionSeverity:
+      type: string
+      enum: [critical, important, info]
+
+    AssertionResult:
+      type: object
+      required: [name, sql, expected, actual, passed]
+      properties:
+        name: { type: string }
+        sql: { type: string }
+        expected: { type: string }
+        actual: { type: string }
+        passed: { type: boolean }
+
+    VerificationAssertion:
+      type: object
+      required: [name, sql, expected, severity]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        sql: { type: string }
+        expected: { type: string }
+        severity: { $ref: "#/components/schemas/AssertionSeverity" }
+
+    VerificationScenario:
+      type: object
+      required: [level, sandboxDriver, rtoTargetSeconds, timeoutSeconds, autoTrigger]
+      properties:
+        level: { type: string, enum: [L2, L3, L4] }
+        sandboxDriver: { $ref: "#/components/schemas/SandboxDriver" }
+        rtoTargetSeconds: { type: integer }
+        timeoutSeconds: { type: integer }
+        assertions:
+          type: array
+          items: { $ref: "#/components/schemas/VerificationAssertion" }
+        autoTrigger: { type: boolean }
+        cron: { type: string, nullable: true }
+
+    VerificationScenarios:
+      type: object
+      required: [L2, L3, L4, version, updatedAt, updatedBy]
+      properties:
+        L2: { $ref: "#/components/schemas/VerificationScenario" }
+        L3: { $ref: "#/components/schemas/VerificationScenario" }
+        L4: { $ref: "#/components/schemas/VerificationScenario" }
+        version: { type: integer }
+        updatedAt: { type: string, format: date-time }
+        updatedBy: { type: string }
+
+    VerificationRun:
+      type: object
+      required: [id, clusterId, backupId, level, status, startedAt]
+      properties:
+        id: { type: string, format: uuid }
+        clusterId: { type: string, format: uuid }
+        backupId: { type: string, format: uuid }
+        level: { $ref: "#/components/schemas/VerificationLevel" }
+        status: { $ref: "#/components/schemas/VerificationStatus" }
+        sandboxDriver: { $ref: "#/components/schemas/SandboxDriver" }
+        startedAt: { type: string, format: date-time }
+        completedAt: { type: string, format: date-time, nullable: true }
+        rtoMeasuredSeconds: { type: integer, nullable: true }
+        durationSeconds: { type: integer, nullable: true }
+        assertionResults:
+          type: array
+          items: { $ref: "#/components/schemas/AssertionResult" }
+        attestationId: { type: string, format: uuid, nullable: true }
+        scenarioVersion: { type: integer, nullable: true }
+        rtoBreakdown:
+          type: object
+          additionalProperties: { type: integer }
+        logLines:
+          type: array
+          items: { $ref: "#/components/schemas/VerificationLogLine" }
+
+    VerificationLogLine:
+      type: object
+      required: [seq, ts, stage, level, line]
+      properties:
+        seq: { type: integer, format: int64 }
+        ts: { type: string, format: date-time }
+        stage: { type: string }
+        level: { type: string }
+        line: { type: string }
+
+    Attestation:
+      type: object
+      required: [id, verificationId, clusterId, backupId, level, rtoSeconds, signedAt]
+      properties:
+        id: { type: string, format: uuid }
+        verificationId: { type: string, format: uuid }
+        clusterId: { type: string, format: uuid }
+        backupId: { type: string, format: uuid }
+        level: { $ref: "#/components/schemas/VerificationLevel" }
+        rtoSeconds: { type: integer }
+        signedAt: { type: string, format: date-time }
+        signature: { type: string }
+
+    BackupScore:
+      type: object
+      properties:
+        score: { type: string, enum: [green, orange, red] }
+        details: { type: object, additionalProperties: true }
+
+    RestoreIntent:
+      type: string
+      enum: [sandbox, recover-data, restore-cluster, emergency]
+    ClusterRestoreMode:
+      type: string
+      enum: [drill, real]
+    RestoreStatus:
+      type: string
+      enum: [pending, awaiting-approval, running, success, failed, aborted]
+    RestoreTargetType:
+      type: string
+      enum: [latest, time, lsn, name]
+    RestoreStageName:
+      type: string
+      enum:
+        - fetch-base
+        - apply-wal
+        - verify
+        - stand-up
+        - copy-back
+        # Upgrade-test stages (sandbox intent only). Appended when
+        # `targetPgVersion` differs from the source — see UpgradeMethod.
+        - dump
+        - target-provision
+        - load
+        - post-upgrade-assertions
+    RestoreStageStatus:
+      type: string
+      enum: [pending, running, done, failed, skipped]
+
+    UpgradeMethod:
+      type: string
+      enum: [dump-restore, pg_upgrade]
+      description: |
+        How the agent moves data from source-version sandbox to
+        target-version sandbox. `dump-restore` (default) uses
+        `pg_dumpall | psql`; `pg_upgrade` runs the binary upgrade in
+        link mode against a shared volume (phase 4, opt-in).
+
+    UpgradeAssertion:
+      type: object
+      required: [name, passed]
+      properties:
+        name: { type: string }
+        severity: { type: string, enum: [error, warn, info], default: error }
+        passed: { type: boolean }
+        expected: { type: string, nullable: true }
+        actual: { type: string, nullable: true }
+        detail: { type: string, nullable: true }
+        recordedAt: { type: string, format: date-time, nullable: true }
+
+    UpgradeTestSummary:
+      type: object
+      description: |
+        Latest upgrade-test outcome per (cluster, targetPgVersion).
+        Powers the cluster-dashboard panel + compliance evidence.
+      required: [clusterId, targetPgVersion, status, runId, startedAt]
+      properties:
+        clusterId: { type: string, format: uuid }
+        targetPgVersion: { type: string }
+        sourcePgVersion: { type: string, nullable: true }
+        upgradeMethod:
+          allOf:
+            - $ref: "#/components/schemas/UpgradeMethod"
+          nullable: true
+        runId: { type: string, format: uuid }
+        status: { $ref: "#/components/schemas/RestoreStatus" }
+        startedAt: { type: string, format: date-time }
+        completedAt: { type: string, format: date-time, nullable: true }
+        assertionsPassed: { type: integer, minimum: 0 }
+        assertionsFailed: { type: integer, minimum: 0 }
+        missingExtensions:
+          type: array
+          items: { type: string }
+
+    UpgradePreflight:
+      type: object
+      description: |
+        Result of the extension-compatibility pre-flight (phase 2).
+        Populated synchronously at restore-run creation time when
+        `targetPgVersion` is set; the run is refused before being
+        queued if there are missing extensions and the operator did
+        not pass `acknowledgeMissingExtensions=true`.
+      required: [sourcePgVersion, targetPgVersion, missingExtensions, blocking]
+      properties:
+        sourcePgVersion: { type: string }
+        targetPgVersion: { type: string }
+        missingExtensions:
+          type: array
+          items: { type: string }
+        unavailableInImage:
+          type: array
+          items: { type: string }
+        blocking: { type: boolean }
+        checkedAt: { type: string, format: date-time, nullable: true }
+
+    RestoreStage:
+      type: object
+      required: [name, label, status, progress]
+      properties:
+        name: { $ref: "#/components/schemas/RestoreStageName" }
+        label: { type: string }
+        status: { $ref: "#/components/schemas/RestoreStageStatus" }
+        progress: { type: number, minimum: 0, maximum: 100 }
+        detail: { type: string, nullable: true }
+        startedAt: { type: string, format: date-time, nullable: true }
+        completedAt: { type: string, format: date-time, nullable: true }
+
+    RestoreApproval:
+      type: object
+      required: [approver, at]
+      properties:
+        approver: { type: string }
+        at: { type: string, format: date-time }
+
+    RestoreLogLine:
+      type: object
+      required: [seq, ts, stage, level, line]
+      properties:
+        seq: { type: integer, description: Per-run monotonic cursor. }
+        ts: { type: string, format: date-time }
+        stage: { type: string }
+        level: { type: string, enum: [info, warn, error, success] }
+        line: { type: string }
+
+    RestoreCreate:
+      type: object
+      required: [intent, targetType]
+      properties:
+        intent: { $ref: "#/components/schemas/RestoreIntent" }
+        clusterMode: { $ref: "#/components/schemas/ClusterRestoreMode" }
+        targetType: { $ref: "#/components/schemas/RestoreTargetType" }
+        targetLsn: { type: string, nullable: true }
+        targetTime: { type: string, format: date-time, nullable: true }
+        targetName: { type: string, nullable: true }
+        recoveredTables:
+          type: array
+          items: { type: string }
+        reason: { type: string }
+        destroyExisting: { type: boolean, default: false }
+        verbatim: { type: string, nullable: true }
+        # Upgrade-test fields (sandbox intent only). When `targetPgVersion`
+        # is set and differs from the backup source, the run becomes an
+        # upgrade test: the agent restores into a source-version sandbox,
+        # then loads the data into a fresh sandbox of `targetPgVersion`
+        # using `upgradeMethod`, then runs assertions.
+        targetPgVersion:
+          type: string
+          nullable: true
+          description: |
+            PG major version for the sandbox target (e.g. "17"). Empty
+            or matching the backup → standard same-version sandbox.
+            Only legal with `intent=sandbox`; other intents reject it.
+        upgradeMethod:
+          $ref: "#/components/schemas/UpgradeMethod"
+        acknowledgeMissingExtensions:
+          type: boolean
+          default: false
+          description: |
+            Set to true to proceed even when phase 2's pre-flight finds
+            extensions present in the source that are not available in
+            the target image. The missing extensions land in the run's
+            `upgradePreflight.missingExtensions` for the audit log.
+
+    RestoreRun:
+      type: object
+      required: [id, clusterId, intent, status, startedAt, targetType, requestedBy, stages]
+      properties:
+        id: { type: string, format: uuid }
+        clusterId: { type: string, format: uuid }
+        intent: { $ref: "#/components/schemas/RestoreIntent" }
+        clusterMode: { $ref: "#/components/schemas/ClusterRestoreMode" }
+        status: { $ref: "#/components/schemas/RestoreStatus" }
+        startedAt: { type: string, format: date-time }
+        completedAt: { type: string, format: date-time, nullable: true }
+        targetType: { $ref: "#/components/schemas/RestoreTargetType" }
+        targetLsn: { type: string, nullable: true }
+        targetTime: { type: string, format: date-time, nullable: true }
+        targetName: { type: string, nullable: true }
+        sandboxDriver: { $ref: "#/components/schemas/SandboxDriver" }
+        sandboxEndpoint: { type: string, nullable: true }
+        expiresAt: { type: string, format: date-time, nullable: true }
+        requestedBy: { type: string }
+        approvedBy: { type: string, nullable: true }
+        approvals:
+          type: array
+          items: { $ref: "#/components/schemas/RestoreApproval" }
+        stages:
+          type: array
+          items: { $ref: "#/components/schemas/RestoreStage" }
+        abortRequested: { type: boolean }
+        recoveredTables:
+          type: array
+          items: { type: string }
+        copyBackAt: { type: string, format: date-time, nullable: true }
+        # Upgrade-test surface — non-empty only for sandbox runs whose
+        # target PG version differs from the source. Lets the UI badge
+        # the run, render the upgrade preview, and surface assertion
+        # results without an extra round-trip.
+        targetPgVersion: { type: string, nullable: true }
+        upgradeMethod:
+          allOf:
+            - $ref: "#/components/schemas/UpgradeMethod"
+          nullable: true
+        isUpgradeTest: { type: boolean, default: false }
+        upgradePreflight:
+          allOf:
+            - $ref: "#/components/schemas/UpgradePreflight"
+          nullable: true
+        upgradeAssertions:
+          type: array
+          nullable: true
+          items: { $ref: "#/components/schemas/UpgradeAssertion" }
+
+    SandboxConnection:
+      type: object
+      required: [dsn, expiresAt]
+      properties:
+        dsn: { type: string }
+        username: { type: string }
+        password: { type: string }
+        expiresAt: { type: string, format: date-time }
+
+    RestorePointMode:
+      type: string
+      enum: [light, safe, paranoid]
+    RestorePointStatus:
+      type: string
+      enum: [creating, valid, incomplete, expired, consumed]
+
+    RestorePoint:
+      type: object
+      required: [id, clusterId, name, displayName, mode, status, createdAt, expiresAt]
+      properties:
+        id: { type: string, format: uuid }
+        clusterId: { type: string, format: uuid }
+        name: { type: string }
+        displayName: { type: string }
+        description: { type: string }
+        mode: { $ref: "#/components/schemas/RestorePointMode" }
+        status: { $ref: "#/components/schemas/RestorePointStatus" }
+        tags:
+          type: array
+          items: { type: string }
+        externalRef: { type: string, nullable: true }
+        createdBy: { type: string }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        ttlDays: { type: integer }
+        baseBackupId: { type: string, format: uuid, nullable: true }
+        lsn: { type: string }
+        sizeBytes: { type: integer, format: int64 }
+        schemaHash: { type: string }
+        tableCount: { type: integer }
+
+    RestorePointCreate:
+      type: object
+      required: [name, mode]
+      properties:
+        name: { type: string }
+        displayName: { type: string }
+        description: { type: string }
+        mode: { $ref: "#/components/schemas/RestorePointMode" }
+        ttlDays: { type: integer, minimum: 1, maximum: 90 }
+        tags:
+          type: array
+          items: { type: string }
+        externalRef: { type: string, nullable: true }
+        wait: { type: boolean, default: false }
+
+    FindingSeverity:
+      type: string
+      enum: [critical, important, suggestion, info]
+    FindingStatus:
+      type: string
+      enum: [open, resolved, ignored]
+
+    Finding:
+      type: object
+      required: [id, clusterId, code, severity, title, status, detectedAt]
+      properties:
+        id: { type: string, format: uuid }
+        clusterId: { type: string, format: uuid }
+        code: { type: string }
+        severity: { $ref: "#/components/schemas/FindingSeverity" }
+        title: { type: string }
+        description: { type: string }
+        impact: { type: string }
+        recommendation: { type: string }
+        status: { $ref: "#/components/schemas/FindingStatus" }
+        detectedAt: { type: string, format: date-time }
+        resolvedAt: { type: string, format: date-time, nullable: true }
+        resolvedBy: { type: string, nullable: true }
+
+    DriftMode:
+      type: string
+      enum: [report-only, pause-on-drift, enforce]
+    DriftStatus:
+      type: string
+      enum: [pending, resolved, reported]
+
+    # Per-section diff between baseline and the agent's reported config.
+    DriftDiffSection:
+      type: object
+      required: [added, removed, changed]
+      properties:
+        added: { type: object, additionalProperties: true }
+        removed: { type: object, additionalProperties: true }
+        changed:
+          type: object
+          additionalProperties:
+            type: object
+            required: [from, to]
+            properties:
+              from: {}
+              to: {}
+
+    DriftDiff:
+      type: object
+      properties:
+        walg_env: { $ref: "#/components/schemas/DriftDiffSection" }
+        postgres_settings: { $ref: "#/components/schemas/DriftDiffSection" }
+
+    DriftEvent:
+      type: object
+      required: [id, clusterId, mode, status, detectedAt]
+      properties:
+        id: { type: string, format: uuid }
+        clusterId: { type: string, format: uuid }
+        mode: { $ref: "#/components/schemas/DriftMode" }
+        status: { $ref: "#/components/schemas/DriftStatus" }
+        detectedAt: { type: string, format: date-time }
+        description: { type: string }
+        diff: { $ref: "#/components/schemas/DriftDiff" }
+        resolvedAt: { type: string, format: date-time, nullable: true }
+
+    ConfigProfile:
+      type: object
+      required: [id, name, workload]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        workload: { type: string }
+        description: { type: string }
+        fullSchedule: { type: string }
+        deltaSchedule: { type: string, nullable: true }
+        retentionDays: { type: integer }
+        retentionMinFulls: { type: integer }
+        compression: { type: string, enum: [zstd, lz4, none] }
+        builtin: { type: boolean }
+
+    ClusterConfiguration:
+      type: object
+      required: [clusterId, version, configHash, driftMode, appliedAt]
+      properties:
+        clusterId: { type: string, format: uuid }
+        profileId: { type: string, format: uuid, nullable: true }
+        walgConfig: { type: object, additionalProperties: true }
+        postgresConfig: { type: object, additionalProperties: true }
+        scheduleConfig: { type: object, additionalProperties: true }
+        retentionConfig: { type: object, additionalProperties: true }
+        driftMode: { $ref: "#/components/schemas/DriftMode" }
+        configHash: { type: string }
+        version: { type: integer }
+        appliedAt: { type: string, format: date-time }
+        appliedBy: { type: string }
+        notes: { type: string }
+
+    ConfigScore:
+      type: object
+      properties:
+        score: { type: integer, minimum: 0, maximum: 100 }
+        breakdown: { type: object, additionalProperties: true }
+
+    ComplianceFramework:
+      type: string
+      enum: [soc2, iso27001, hipaa, gdpr, pci-dss]
+    ControlStatus:
+      type: string
+      enum: [pass, warn, fail, unknown]
+    EvidenceFreshness:
+      type: string
+      enum: [fresh, aging, stale, expired]
+
+    ComplianceFrameworkInfo:
+      type: object
+      required: [id, name, version]
+      properties:
+        id: { $ref: "#/components/schemas/ComplianceFramework" }
+        name: { type: string }
+        version: { type: string }
+        description: { type: string }
+
+    EvidenceLink:
+      type: object
+      required: [type, refId, label, collectedAt]
+      properties:
+        type: { type: string, enum: [verification, audit, attestation, policy, finding, manual] }
+        refId: { type: string }
+        label: { type: string }
+        collectedAt: { type: string, format: date-time }
+
+    ComplianceWaiver:
+      type: object
+      required: [reason, grantedBy, grantedAt, expiresAt]
+      properties:
+        reason: { type: string }
+        grantedBy: { type: string }
+        grantedAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+
+    ComplianceControl:
+      type: object
+      required: [id, framework, section, title, status]
+      properties:
+        id: { type: string }
+        framework: { $ref: "#/components/schemas/ComplianceFramework" }
+        section: { type: string }
+        title: { type: string }
+        description: { type: string }
+        status: { $ref: "#/components/schemas/ControlStatus" }
+        evidence:
+          type: array
+          items: { $ref: "#/components/schemas/EvidenceLink" }
+        evidenceFreshness: { $ref: "#/components/schemas/EvidenceFreshness" }
+        evidenceUpdatedAt: { type: string, format: date-time, nullable: true }
+        alsoSatisfies:
+          type: array
+          items: { type: string }
+        waiver: { allOf: [{ $ref: "#/components/schemas/ComplianceWaiver" }], nullable: true }
+
+    ComplianceGap:
+      type: object
+      required: [id, controlId, framework, title, severity, detectedAt, blastRadius, recommendedAction]
+      properties:
+        id: { type: string, format: uuid }
+        controlId: { type: string }
+        framework: { $ref: "#/components/schemas/ComplianceFramework" }
+        title: { type: string }
+        severity: { type: string, enum: [critical, high, medium, low] }
+        detectedAt: { type: string, format: date-time }
+        blastRadius: { type: string, enum: [tenant, cluster, environment, org] }
+        recommendedAction: { type: string }
+        waiver: { allOf: [{ $ref: "#/components/schemas/ComplianceWaiver" }], nullable: true }
+        snoozedUntil: { type: string, format: date-time, nullable: true }
+
+    ComplianceHistoryDay:
+      type: object
+      required: [date, pass, warn, fail]
+      properties:
+        date: { type: string, format: date }
+        pass: { type: integer }
+        warn: { type: integer }
+        fail: { type: integer }
+
+    ComplianceTickerKind:
+      type: string
+      enum:
+        - control.passed
+        - control.regressed
+        - evidence.refreshed
+        - drift.detected
+        - attestation.signed
+        - waiver.granted
+        - waiver.expired
+
+    ComplianceTickerEvent:
+      type: object
+      required: [id, ts, kind, message]
+      properties:
+        id: { type: string, format: uuid }
+        ts: { type: string, format: date-time }
+        kind: { $ref: "#/components/schemas/ComplianceTickerKind" }
+        controlId: { type: string, nullable: true }
+        framework: { $ref: "#/components/schemas/ComplianceFramework" }
+        message: { type: string }
+
+    ComplianceClusterCell:
+      type: object
+      required: [clusterId, controlId, status]
+      properties:
+        clusterId: { type: string, format: uuid }
+        controlId: { type: string }
+        status: { $ref: "#/components/schemas/ControlStatus" }
+
+    GapSeverity:
+      type: string
+      enum: [critical, high, medium, low]
+
+    ConfigurableLevel:
+      type: string
+      enum: [L2, L3, L4]
+
+    TeamInviteStatus:
+      type: string
+      enum: [pending, expired, revoked, accepted]
+
+    BundleManifest:
+      type: object
+      required: [framework, period, generatedAt, contents, totalSizeBytes, manifestHash]
+      properties:
+        framework:
+          oneOf:
+            - $ref: "#/components/schemas/ComplianceFramework"
+            - type: string
+              enum: [all]
+        period: { type: string }
+        clusterId: { type: string, format: uuid, nullable: true }
+        generatedAt: { type: string, format: date-time }
+        contents:
+          type: array
+          items:
+            type: object
+            properties:
+              path: { type: string }
+              sizeBytes: { type: integer, format: int64 }
+              sha256: { type: string }
+        totalSizeBytes: { type: integer, format: int64 }
+        manifestHash: { type: string }
+        shareToken: { type: string, nullable: true }
+
+    AuditAction:
+      type: string
+      enum:
+        - login
+        - logout
+        - cluster.created
+        - cluster.updated
+        - cluster.deleted
+        - backup.run
+        - backup.deleted
+        - verification.completed
+        - verification.failed
+        - restore.start
+        - restore.completed
+        - restore.aborted
+        - restore-point.created
+        - restore-point.consumed
+        - restore-point.expired
+        - policy.updated
+        - config.applied
+        - config.drift.resolved
+        - storage.connected
+        - storage.rotated
+        - agent.revoked
+        - team.member.added
+        - team.member.removed
+        - team.member.role-changed
+        - team.member.suspended
+        - team.member.reactivated
+        - team.invite.created
+        - team.invite.revoked
+
+    AuditStatus:
+      type: string
+      enum: [success, failure, info]
+
+    AuditEntry:
+      type: object
+      required: [id, timestamp, actor, action, resourceType, resourceId, status, hash, previousHash]
+      properties:
+        id: { type: integer, format: int64 }
+        timestamp: { type: string, format: date-time }
+        actor: { type: string }
+        action: { $ref: "#/components/schemas/AuditAction" }
+        resourceType: { type: string }
+        resourceId: { type: string }
+        status: { $ref: "#/components/schemas/AuditStatus" }
+        details: { type: object, additionalProperties: true }
+        hash: { type: string }
+        previousHash: { type: string }
+
+    TeamRole:
+      type: string
+      enum: [viewer, operator, admin]
+    TeamMemberStatus:
+      type: string
+      enum: [active, suspended]
+
+    TeamMember:
+      type: object
+      required: [id, name, email, role, status, addedAt]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        email: { type: string, format: email }
+        role: { $ref: "#/components/schemas/TeamRole" }
+        status: { $ref: "#/components/schemas/TeamMemberStatus" }
+        addedAt: { type: string, format: date-time }
+        lastActiveAt: { type: string, format: date-time, nullable: true }
+
+    TeamInvite:
+      type: object
+      required: [id, email, role, status, invitedBy, invitedAt, expiresAt, tokenMasked]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        role: { $ref: "#/components/schemas/TeamRole" }
+        status: { type: string, enum: [pending, accepted, expired, revoked] }
+        invitedBy: { type: string }
+        invitedAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        tokenMasked: { type: string }
+
+    Me:
+      type: object
+      required: [email, role]
+      properties:
+        email: { type: string }
+        name: { type: string }
+        role: { $ref: "#/components/schemas/TeamRole" }
+        scopes:
+          type: array
+          items: { type: string }
+
+    ApprovalRequest:
+      type: object
+      required: [id, resourceType, resourceId, requiredCount, status, requestedAt]
+      properties:
+        id: { type: string, format: uuid }
+        resourceType: { type: string }
+        resourceId: { type: string, format: uuid }
+        requiredCount: { type: integer }
+        currentCount: { type: integer }
+        requestedBy: { type: string }
+        requestedAt: { type: string, format: date-time }
+        status: { type: string, enum: [pending, granted, rejected, expired] }
+        expiresAt: { type: string, format: date-time, nullable: true }
+        approvals:
+          type: array
+          items:
+            type: object
+            properties:
+              approver: { type: string }
+              decision: { type: string, enum: [approve, reject] }
+              decidedAt: { type: string, format: date-time }
+
+    WebhookDestination:
+      type: object
+      required: [id, name, type, url, eventFilter, enabled]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        clusterId: { type: string, format: uuid, nullable: true }
+        type: { type: string, enum: [generic, slack] }
+        url: { type: string, format: uri }
+        eventFilter:
+          type: array
+          items: { type: string }
+        enabled: { type: boolean }
+
+    WebhookDestinationCreate:
+      type: object
+      required: [name, type, url, secret, eventFilter]
+      properties:
+        name: { type: string }
+        clusterId: { type: string, format: uuid, nullable: true }
+        type: { type: string, enum: [generic, slack] }
+        url: { type: string, format: uri }
+        secret: { type: string }
+        eventFilter:
+          type: array
+          items: { type: string }
+        enabled: { type: boolean, default: true }
+
+    WebhookDelivery:
+      type: object
+      required: [id, destinationId, eventType, attempts]
+      properties:
+        id: { type: string, format: uuid }
+        destinationId: { type: string, format: uuid }
+        eventId: { type: string, format: uuid }
+        eventType: { type: string }
+        payload: { type: object, additionalProperties: true }
+        attempts: { type: integer }
+        lastAttemptAt: { type: string, format: date-time, nullable: true }
+        lastStatusCode: { type: integer, nullable: true }
+        lastError: { type: string, nullable: true }
+        deliveredAt: { type: string, format: date-time, nullable: true }
+        nextRetryAt: { type: string, format: date-time, nullable: true }
+        abandonedAt: { type: string, format: date-time, nullable: true }
+
+    EmailDestination:
+      type: object
+      required: [id, address, eventFilter, enabled]
+      properties:
+        id: { type: string, format: uuid }
+        address: { type: string, format: email }
+        clusterId: { type: string, format: uuid, nullable: true }
+        eventFilter:
+          type: array
+          items: { type: string }
+        enabled: { type: boolean }

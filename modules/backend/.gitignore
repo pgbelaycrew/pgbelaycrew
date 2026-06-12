@@ -1,0 +1,7 @@
+bin/
+coverage.out
+*.out
+.env
+.env.local
+*.local.yml
+vendor/

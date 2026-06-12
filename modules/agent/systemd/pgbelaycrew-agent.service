@@ -1,0 +1,77 @@
+[Unit]
+Description=pgBelayCrew Agent
+Documentation=https://pgbelaycrew.io/docs/agent
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Default runtime user: the dedicated `pgbelaycrew` system user, with
+# `postgres` as primary group so the agent can read PGDATA (owned 0750
+# postgres:postgres). This default works on hosts that do *not* have a
+# postgres OS user yet (e.g. agent installed before PG).
+#
+# When PG is already installed at agent install time, the package
+# post-install detects the `postgres` user and writes a systemd drop-in
+# at /etc/systemd/system/pgbelaycrew-agent.service.d/10-service-user.conf
+# overriding these to User=postgres / Group=postgres. Running as postgres
+# lets pg_ctl, wal-g restore, and direct PGDATA writes work natively
+# without sudo shims — at the cost of a bigger blast radius (peer auth
+# lands on the postgres SQL superuser; configure pg_hba.conf accordingly
+# or rely on the observer role with a DSN-based connection).
+#
+# To pin the runtime user yourself, drop a file under .service.d/ with a
+# 20- prefix so it sorts after the auto-generated one:
+#   # /etc/systemd/system/pgbelaycrew-agent.service.d/20-local.conf
+#   [Service]
+#   User=...
+#   Group=...
+User=pgbelaycrew
+Group=postgres
+ExecStart=/usr/bin/pgbelaycrew-agent run --lock /var/lib/pgbelaycrew/agent.pid
+ExecReload=/bin/kill -HUP $MAINPID
+KillSignal=SIGTERM
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=65535
+LimitNPROC=4096
+
+# Hardening — every directive narrows the blast radius if the agent is
+# compromised. Anything the agent legitimately needs is whitelisted on
+# the next line.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @obsolete
+ReadWritePaths=/var/lib/pgbelaycrew /var/log/pgbelaycrew /etc/pgbelaycrew
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+AmbientCapabilities=
+UMask=0077
+
+# Pid file (matches the lockfile in agent runtime).
+# Lives under /var/lib/pgbelaycrew (already in ReadWritePaths and owned by
+# the service user via postinst.sh) so the hardened sandbox can write to
+# it without poking holes in ProtectSystem=strict for /run.
+PIDFile=/var/lib/pgbelaycrew/agent.pid
+
+# Environment.
+EnvironmentFile=-/etc/default/pgbelaycrew-agent
+
+[Install]
+WantedBy=multi-user.target

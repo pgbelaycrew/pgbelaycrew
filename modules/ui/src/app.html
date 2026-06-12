@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en" data-density="dense">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" href="%sveltekit.assets%/favicon.svg" type="image/svg+xml" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>pgBelayCrew</title>
+    <script>
+      // Pre-paint density restore (avoid flash)
+      try {
+        var d = localStorage.getItem('pgbelaycrew:density');
+        if (d === 'comfortable' || d === 'dense') {
+          document.documentElement.dataset.density = d;
+        }
+        var col = localStorage.getItem('pgbelaycrew:sidebar-collapsed');
+        if (col === '1') document.documentElement.dataset.sidebar = 'collapsed';
+      } catch (_) {}
+    </script>
+    %sveltekit.head%
+  </head>
+  <body data-sveltekit-preload-data="hover">
+    <div id="app" style="display: contents">%sveltekit.body%</div>
+  </body>
+</html>

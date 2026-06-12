@@ -1,0 +1,486 @@
+name: pgbc-validation
+
+# Single-host validation harness. See SPEC.md and README.md for the
+# rationale and operator quickstart. NEVER expose any of these ports beyond
+# loopback — credentials are dev-grade.
+
+x-managed-pg-build: &managed-pg-build
+  # Build context is the repo root so the Dockerfile can multi-stage build
+  # the agent binary from modules/agent/ and bake it into the same image
+  # as Postgres + wal-g. Dockerfile path is relative to that context.
+  context: ..
+  dockerfile: validation/docker/managed-pg-with-agent.Dockerfile
+  args:
+    POSTGRES_VERSION: "16"
+    WALG_VERSION: ${WALG_VERSION:-v3.0.8}
+
+x-agent-build: &agent-build
+  # Standalone agent image, kept for the restore worker's one-shot wal-g
+  # containers (drill / sandbox flows) — they reuse this image to call
+  # `wal-g backup-fetch` from the console side without dragging in a full
+  # postgres runtime. The merged managed-pg-with-agent image above is
+  # what runs the long-lived agent process per managed PG host.
+  context: ../modules/agent
+  dockerfile: ../../validation/docker/agent.Dockerfile
+  tags:
+    - pgbc-validation/agent:latest
+
+x-sandbox-pg-build: &sandbox-pg-build
+  context: .
+  dockerfile: docker/sandbox-pg.Dockerfile
+  args:
+    WALG_VERSION: ${WALG_VERSION:-v3.0.8}
+  tags:
+    - pgbc-validation/sandbox-pg:latest
+
+# Note: upgrade-runner is built LIVE per restore run by the console
+# worker (Dockerfile + entrypoint embedded in the binary, see
+# modules/backend/internal/workers/upgraderunner). No compose-time
+# build is needed and a pre-built image would just go stale —
+# the live build pulls the freshest postgres patch level for the
+# requested (source, target) version pair on every run.
+
+x-agent-env: &agent-env
+  PGBELAYCREW_CONFIG: /etc/pgbelaycrew/agent.toml
+
+networks:
+  pgbc:
+    name: pgbc-validation
+    driver: bridge
+
+volumes:
+  console-pg-data:
+  pg-a-primary-data:
+  pg-b-primary-data:
+  pg-b-standby-data:
+  minio-data:
+  # Agent state (cert + machine-id + agent_state.db) lives on its own
+  # named volume per host, mounted into the same container as the PG
+  # service it manages. Surviving image rebuilds keeps enrollment intact.
+  agent-a-primary-state:
+  agent-b-primary-state:
+  agent-b-standby-state:
+  openapi-patched:
+
+services:
+
+  # ---------- One-shot bootstrap ----------
+
+  # The sandbox PG image is built but never run as a long-lived service —
+  # the restore worker spins up containers from this image on demand. We
+  # declare it here so `docker compose build` produces the tag.
+  sandbox-pg-build:
+    build: *sandbox-pg-build
+    image: pgbc-validation/sandbox-pg:latest
+    profiles: ["build-only"]
+    command: ["true"]
+
+  # ---------- Console state DB ----------
+
+  console-pg:
+    image: postgres:16-alpine
+    container_name: pgbc-console-pg
+    networks: [pgbc]
+    environment:
+      POSTGRES_USER: pgbc
+      POSTGRES_PASSWORD: pgbc
+      POSTGRES_DB: pgbelaycrew
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - console-pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pgbc -d pgbelaycrew"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  # ---------- Object store ----------
+
+  minio:
+    image: quay.io/minio/minio:RELEASE.2024-09-22T00-33-43Z
+    container_name: pgbc-minio
+    networks: [pgbc]
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-pgbcadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-pgbcadmin12345}
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  minio-init:
+    image: quay.io/minio/mc:latest
+    container_name: pgbc-minio-init
+    networks: [pgbc]
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eux
+        mc alias set local http://minio:9000 ${MINIO_ROOT_USER:-pgbcadmin} ${MINIO_ROOT_PASSWORD:-pgbcadmin12345}
+        # Backup buckets — versioned, no WORM.
+        mc mb -p local/pgbc-backups-cluster-a || true
+        mc mb -p local/pgbc-backups-cluster-b || true
+        mc mb -p local/pgbc-restore-stage     || true
+        mc version enable local/pgbc-backups-cluster-a
+        mc version enable local/pgbc-backups-cluster-b
+        # Audit export bucket — object-lock + governance retention (BE-10-05).
+        mc mb -p --with-lock local/pgbc-audit-export || true
+        mc retention set --default GOVERNANCE 30d local/pgbc-audit-export || true
+        echo "MinIO buckets ready."
+    restart: "no"
+
+  # ---------- OIDC IdP ----------
+
+  dex:
+    image: dexidp/dex:v2.41.1
+    container_name: pgbc-dex
+    networks: [pgbc]
+    command: ["dex", "serve", "/etc/dex/config.yaml"]
+    volumes:
+      - ./config/dex/config.yaml:/etc/dex/config.yaml:ro
+      - ./config/dex/web:/web:ro
+    ports:
+      - "127.0.0.1:5556:5556"
+
+  # ---------- OpenAPI patcher (one-shot) ----------
+  # The console embeds an OpenAPI 3.1 spec that uses `info.summary`. The
+  # validator (kin-openapi) doesn't accept that 3.1-only field, so the
+  # console fails to start. We strip the `summary:` block before mounting
+  # the spec into the console image, leaving the upstream file untouched.
+
+  openapi-patch:
+    image: alpine:3.20
+    container_name: pgbc-openapi-patch
+    networks: [pgbc]
+    volumes:
+      - ../modules/backend/openapi:/spec-in:ro
+      - openapi-patched:/spec-out
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        cp /spec-in/v1.yaml /spec-out/v1.yaml
+        # Drop the multi-line `info.summary: |` block — only the lines from
+        # `  summary: |` up to (but not including) the next top-level key
+        # at the same indentation under `info:` (here, `description:`).
+        awk '
+          BEGIN { skip=0 }
+          /^  summary: \|/ { skip=1; next }
+          skip==1 && /^  [a-zA-Z]/ { skip=0 }
+          skip==0 { print }
+        ' /spec-in/v1.yaml > /spec-out/v1.yaml
+        echo "patched spec written:"
+        head -10 /spec-out/v1.yaml
+    restart: "no"
+
+  # ---------- Console (the system under test) ----------
+  #
+  # The console applies its own goose schema + River queue migrations
+  # in-process at startup (serialized by a PG advisory lock), so there is no
+  # separate console-migrate service.
+
+  console:
+    build:
+      context: ../modules/backend
+      dockerfile: deploy/Dockerfile
+    container_name: pgbc-console
+    networks: [pgbc]
+    depends_on:
+      console-pg:
+        condition: service_healthy
+      openapi-patch:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+      dex:
+        condition: service_started
+    environment:
+      PGBC_ENV: development
+      PGBC_LOG_LEVEL: ${PGBC_LOG_LEVEL:-debug}
+      # First user to log in with THIS verified email is promoted to global
+      # admin (bootstrap). Without it every user — including admin@… — lands
+      # as viewer and seal/init returns "insufficient permissions".
+      PGBC_BOOTSTRAP_ADMIN_EMAIL: admin@pgbelaycrew.local
+      PGBC_HTTP_ADDR: ":8080"
+      PGBC_GRPC_ADDR: ":9090"
+      PGBC_METRICS_ADDR: ":9091"
+      PGBC_OPENAPI_PATH: /etc/pgbelaycrew/openapi-patched/v1.yaml
+      DATABASE_URL: postgres://pgbc:pgbc@console-pg:5432/pgbelaycrew?sslmode=disable
+      # OIDC: the browser sees Dex at http://localhost:5556 (public issuer
+      # baked into Dex's config). The console must reach Dex from inside
+      # the docker network, where it's known as `dex:5556`. We split the
+      # two URLs: ISSUER is the trust anchor (must match `iss` in tokens
+      # and Dex's published `issuer` field), DISCOVERY_URL is just the
+      # network address we hit for /.well-known/openid-configuration.
+      PGBC_OIDC_ISSUER: http://localhost:5556
+      PGBC_OIDC_DISCOVERY_URL: http://dex:5556
+      # Browser hits everything via haproxy on http://localhost. The auth
+      # callback is served by the console under /api/v1/auth/callback.
+      PGBC_OIDC_REDIRECT_URL: http://localhost/api/v1/auth/callback
+      PGBC_OIDC_CLIENT_ID: pgbelaycrew-console
+      PGBC_OIDC_CLIENT_SECRET: pgbelaycrew-dev-secret
+      # Post-login redirect: same origin (haproxy fronts UI + console on :80).
+      PGBC_UI_BASE_URL: http://localhost
+      # URL embedded into self-describing enrollment tokens (pgbcv1.…).
+      # Agents inside this docker network reach the console via the
+      # service name on its native port; an operator running the agent
+      # on the host would use http://localhost instead.
+      PGBC_AGENT_ENROLL_URL: http://console:8080
+      PGBC_SESSION_SECRET: ${PGBC_SESSION_SECRET:-validation-only-not-for-production-do-not-reuse}
+      # PGBC_MASTER_KEY is intentionally absent. The seal manager
+      # generates the master key on first boot and wraps it under a
+      # password supplied through /api/v1/seal/init (the validation
+      # harness drives this in scripts/seal-init.sh).
+      PGBC_S3_ENDPOINT: http://minio:9000
+      PGBC_S3_ACCESS_KEY: ${MINIO_ROOT_USER:-pgbcadmin}
+      PGBC_S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-pgbcadmin12345}
+      PGBC_S3_USE_SSL: "false"
+      # No PGBC_TLS_* env vars: the console mints its gRPC serving cert
+      # from the internal CA (created on first unseal, encrypted under
+      # the master key). Agents pin the CA via the SPKI fingerprint
+      # embedded in the pgbcv1.… enrollment token, so no openssl-built
+      # bootstrap material is required by the harness.
+      # Restore worker — validation harness only. Mounting the host docker
+      # socket lets the worker spin up sandbox PG + one-shot wal-g containers
+      # itself; production deployments leave PGBC_RESTORE_DOCKER_SOCKET unset
+      # and dispatch restores via the agent over gRPC.
+      PGBC_RESTORE_DOCKER_SOCKET:  /var/run/docker.sock
+      # PGBC_RESTORE_WALG_CONFIG_DIR is intentionally unset: that var is a
+      # validation-only override that short-circuits the renderer with a
+      # static <cluster>.json (restore_worker.go). Leaving it unset makes
+      # the restore worker render wal-g config from the registered storage
+      # backend + credentials — the same walgrender path policy.apply uses,
+      # i.e. the production behaviour.
+      PGBC_RESTORE_NETWORK:        pgbc-validation
+      PGBC_RESTORE_AGENT_IMAGE:    pgbc-validation/agent:latest
+      PGBC_RESTORE_SANDBOX_TTL:    4h
+      # Dev-only: keep the verification SIMULATOR on so the UI's
+      # trigger→live→terminal+RTO flow can be exercised end-to-end. In
+      # production this flag is OFF and runs end honestly in `simulated`
+      # (no fabricated success, no signed attestation) until the real
+      # agent-driven pipeline lands.
+      PGBC_SIMULATE_VERIFY: "1"
+    # The console image is distroless+nonroot. The validation harness needs
+    # the worker to access the docker socket (group `docker` on the host),
+    # which the nonroot user can't see. Override to root in the harness.
+    user: "0:0"
+    volumes:
+      - openapi-patched:/etc/pgbelaycrew/openapi-patched:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    ports:
+      # Console REST is fronted by haproxy on :80. Metrics stay on a direct
+      # host port for ad-hoc curls. gRPC stays internal but is exposed on
+      # the docker network for agents (which dial console:9090). The
+      # console's own HTTP :8080 is also bound on 127.0.0.1:8080 — the
+      # haproxy path is the canonical browser-facing URL, but a direct
+      # port helps when debugging streaming endpoints (SSE) or comparing
+      # behaviour.
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:9091:9091"
+    expose:
+      - "9090"
+    # No healthcheck: the console image is distroless (no wget/curl/sh).
+    # Downstream services use service_started instead of service_healthy.
+
+  # ---------- Managed PG targets ----------
+
+  # ---------- Managed PG hosts (agent embedded in the same container) ------
+  #
+  # Each pg-* service runs Postgres *and* the pgBelayCrew agent under a
+  # single supervisor (pg-with-agent-entrypoint.sh). This mirrors how the
+  # agent is installed on a production PG host: same machine, same data
+  # dir, native pg_ctl. The previous split (separate agent-* services
+  # talking to PG over the network with PGDATA mounted read-only) is
+  # gone — it added avoidable complexity that didn't reflect prod and
+  # blocked agent-driven real-restore.
+
+  pg-a-primary:
+    build: *managed-pg-build
+    container_name: pgbc-pg-a-primary
+    hostname: pg-a-primary
+    networks: [pgbc]
+    environment:
+      <<: *agent-env
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+      PGBC_ROLE: primary
+    volumes:
+      - pg-a-primary-data:/var/lib/postgresql/data
+      - ./config/managed-pg/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./config/managed-pg/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      # NOTE: /etc/pgbelaycrew/walg.json is intentionally NOT mounted.
+      # wal-g config is backend-managed: the cluster defaults to
+      # walg_managed_by="console", so once an operator creates a backup
+      # policy (UI / API) the console renders walg.json from the
+      # registered storage backend + credentials + policy and pushes it
+      # over gRPC (policy.apply). The agent writes it to
+      # /etc/pgbelaycrew/walg.json (0600) on the container's own fs. Until
+      # then the file is absent and archive_command no-ops (see
+      # postgresql.conf). This mirrors a fresh production install.
+      - ./config/agent/cluster-a-primary.toml:/etc/pgbelaycrew/agent.toml:ro
+      # Agent state (cert + machine-id + agent_state.db) — survives
+      # image rebuilds so re-enrolling isn't required after every code
+      # change.
+      - agent-a-primary-state:/var/lib/pgbelaycrew
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      # First boot runs initdb + the seed scripts (00-observer-role.sql,
+      # 01-workload.sql), the supervisor double-starts postgres to apply
+      # config overlays, and the agent attaches afterwards. None of that
+      # should count against retries.
+      start_period: 90s
+
+  pg-b-primary:
+    build: *managed-pg-build
+    container_name: pgbc-pg-b-primary
+    hostname: pg-b-primary
+    networks: [pgbc]
+    environment:
+      <<: *agent-env
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+      PGBC_ROLE: primary
+    volumes:
+      - pg-b-primary-data:/var/lib/postgresql/data
+      - ./config/managed-pg/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./config/managed-pg/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      # See cluster-a note above — walg.json is backend-managed (rendered
+      # + dispatched by the console on policy.apply), not mounted.
+      - ./config/agent/cluster-b-primary.toml:/etc/pgbelaycrew/agent.toml:ro
+      - agent-b-primary-state:/var/lib/pgbelaycrew
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 90s
+
+  pg-b-standby:
+    build: *managed-pg-build
+    container_name: pgbc-pg-b-standby
+    hostname: pg-b-standby
+    networks: [pgbc]
+    depends_on:
+      pg-b-primary:
+        condition: service_healthy
+    environment:
+      <<: *agent-env
+      PGBC_ROLE: standby
+      PGBC_PRIMARY_HOST: pg-b-primary
+      PGBC_REPL_USER: replicator
+      PGBC_REPL_PASSWORD: replicator-validation-pwd
+      PGBC_REPL_SLOT: standby_b_slot
+    volumes:
+      - pg-b-standby-data:/var/lib/postgresql/data
+      - ./config/managed-pg/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./config/managed-pg/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      # See cluster-a note above — walg.json is backend-managed (rendered
+      # + dispatched by the console on policy.apply), not mounted.
+      - ./config/agent/cluster-b-standby.toml:/etc/pgbelaycrew/agent.toml:ro
+      - agent-b-standby-state:/var/lib/pgbelaycrew
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      # Standby first boot pulls a full base backup from pg-b-primary —
+      # heavier than an empty initdb. Give it more grace.
+      start_period: 180s
+
+  # The standalone agent-build target is still defined (top of file) and
+  # used by the console's restore worker for one-shot wal-g containers
+  # in the sandbox / drill flows. No long-lived agent services here.
+
+  # ---------- UI ----------
+
+  ui:
+    image: node:20-alpine
+    container_name: pgbc-ui
+    networks: [pgbc]
+    working_dir: /app
+    depends_on:
+      console:
+        condition: service_started
+    environment:
+      # Switch the UI off the in-memory mockup and onto the real console.
+      VITE_USE_MOCK: "0"
+      VITE_MOCK_AUTH: "0"
+      # Browser sees a single origin (http://localhost) fronted by haproxy.
+      # Relative URLs from the UI hit haproxy and get routed to console.
+      VITE_API_BASE_URL: ""
+      # Vite's own dev proxy is unused now (haproxy does the routing), but
+      # keep the fallback set so direct ui:5173 also works for debugging.
+      VITE_DEV_BACKEND_URL: http://console:8080
+    volumes:
+      - ../modules/ui:/app
+    command: ["sh", "-c", "npm install --no-audit --no-fund && npm run dev -- --host 0.0.0.0 --port 5173"]
+    # No host port: reach the UI via haproxy on http://localhost.
+
+  # ---------- Observability ----------
+
+  # ---------- Reverse proxy (front + back on a single origin) ----------
+  # Mirrors a typical prod deployment where the UI and the API are served
+  # from the same host:port. The browser only ever sees http://localhost,
+  # so cookies, OIDC redirects, CORS, and SSE are same-origin by construction.
+
+  haproxy:
+    image: haproxy:2.9-alpine
+    container_name: pgbc-haproxy
+    networks: [pgbc]
+    depends_on:
+      console:
+        condition: service_started
+      ui:
+        condition: service_started
+    volumes:
+      - ./config/haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    ports:
+      - "127.0.0.1:80:80"
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: pgbc-prometheus
+    networks: [pgbc]
+    volumes:
+      - ./config/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--web.enable-lifecycle"
+    ports:
+      - "127.0.0.1:9092:9090"
+
+  # ---------- Notification sinks ----------
+
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    container_name: pgbc-mailhog
+    networks: [pgbc]
+    ports:
+      - "127.0.0.1:8025:8025"   # web UI
+      # SMTP :1025 reachable in-network as `mailhog:1025`.
+
+  webhook-sink:
+    image: tarampampam/webhook-tester:1.1.0
+    container_name: pgbc-webhook-sink
+    networks: [pgbc]
+    command: ["serve", "--port", "8080"]
+    ports:
+      - "127.0.0.1:8081:8080"

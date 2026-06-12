@@ -1,0 +1,56 @@
+# Dex OIDC config for the validation harness.
+# Cleartext HTTP — for localhost/dev only.
+
+issuer: http://localhost:5556
+
+storage:
+  type: memory
+
+web:
+  http: 0.0.0.0:5556
+  allowedOrigins: ["*"]
+
+# Custom branded login UI — templates and theme live next to this file
+# under web/ and are bind-mounted into the container at /web.
+frontend:
+  dir: /web
+  theme: pgbelaycrew
+  issuer: pgBelayCrew Console
+  logoURL: theme/logo.svg
+
+oauth2:
+  skipApprovalScreen: true
+
+staticClients:
+  - id: pgbelaycrew-console
+    redirectURIs:
+      # haproxy fronts UI + console on http://localhost; the auth callback
+      # path is served by the console via the proxy.
+      - "http://localhost/api/v1/auth/callback"
+    name: "pgBelayCrew Console"
+    secret: pgbelaycrew-dev-secret
+
+enablePasswordDB: true
+
+# All three accounts share the bcrypt hash of "admin".
+# The console derives RBAC roles from the email local-part:
+#   admin*    → admin
+#   operator* → operator
+#   viewer*   → viewer
+staticPasswords:
+  - email: "admin@pgbelaycrew.local"
+    hash: "$2a$10$9Jxiy1m452AChWtuJpshh.u0wWfYZpY.RuQapdO1KaqYO2M49YUZu"
+    username: "admin"
+    userID: "08a8684b-db88-4b73-90a9-3cd1661f5466"
+  - email: "admin1@pgbelaycrew.local"
+    hash: "$2a$10$9Jxiy1m452AChWtuJpshh.u0wWfYZpY.RuQapdO1KaqYO2M49YUZu"
+    username: "admin1"
+    userID: "08a8684b-db88-4b73-90a9-3cd1661fffff"
+  - email: "operator@pgbelaycrew.local"
+    hash: "$2a$10$9Jxiy1m452AChWtuJpshh.u0wWfYZpY.RuQapdO1KaqYO2M49YUZu"
+    username: "operator"
+    userID: "1b1b8c8a-1b1b-4b73-90a9-3cd1661f5467"
+  - email: "viewer@pgbelaycrew.local"
+    hash: "$2a$10$9Jxiy1m452AChWtuJpshh.u0wWfYZpY.RuQapdO1KaqYO2M49YUZu"
+    username: "viewer"
+    userID: "2b2b8c8a-2b2b-4b73-90a9-3cd1661f5468"

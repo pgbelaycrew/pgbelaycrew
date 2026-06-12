@@ -1,0 +1,23 @@
+# macOS metadata
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+.fseventsd
+.VolumeIcon.icns
+.com.apple.timemachine.donotpresent
+
+# AI assistant scratch / config
+.claude/
+.aider*
+.cursor/
+.cursorrules
+.continue/
+.windsurf/
+.codeium/
+.github/copilot/
+.gemini/
+CLAUDE.local.md
+modules/agent/dist/

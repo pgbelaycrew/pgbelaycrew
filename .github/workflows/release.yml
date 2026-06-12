@@ -1,0 +1,163 @@
+name: release
+
+# Tag-driven release pipeline.
+#
+#   - Builds and pushes the `pgbc-console`, `pgbc-ui` and `pgbc-agent`
+#     images to GHCR (linux/amd64 only). The console runs its own
+#     migrations in-process at startup, so there is no separate migrate
+#     image to publish. The agent image is what the console's sandbox
+#     RestoreWorker pulls (PGBC_RESTORE_AGENT_IMAGE) and what the
+#     validation harness runs; production agents on PG hosts still
+#     install the .deb/.tar.gz below.
+#     Each image gets two tags:
+#       * <version> — immutable release identifier
+#       * latest    — moves on every non-prerelease release
+#   - Builds the agent .deb + .tar.gz packages and attaches them to the
+#     GitHub Release.
+#
+# arm64 images, rpm/apk/archlinux packages, and the multi-format
+# SHA256SUMS bundle were intentionally dropped to reduce CI runtime and
+# maintenance until users actually ask for them. See git history for the
+# previous (more comprehensive) version of this file if you need to
+# resurrect a format.
+#
+# Triggered by any pushed tag. `workflow_dispatch` lets a maintainer
+# re-run against an existing tag.
+
+on:
+  push:
+    tags: ["*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing git tag to (re-)release."
+        required: true
+
+permissions:
+  contents: read
+
+# Releases must NOT be cancelled mid-flight by a follow-up tag push:
+# half-pushed image manifests on GHCR are worse than two concurrent runs.
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  # Resolves the release identifier once so every downstream job uses
+  # the same tag/version/build-date and the same `latest` decision.
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.r.outputs.tag }}
+      version: ${{ steps.r.outputs.version }}
+      build_date: ${{ steps.r.outputs.build_date }}
+      latest: ${{ steps.r.outputs.latest }}
+    steps:
+      - id: r
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT" == "workflow_dispatch" ]]; then tag="$INPUT_TAG"; else tag="$REF_NAME"; fi
+          version="${tag#v}"
+          # Pre-release tags (anything containing `-`) don't move `latest`.
+          if [[ "$version" == *-* ]]; then latest=false; else latest=true; fi
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "latest=$latest"
+          } >> "$GITHUB_OUTPUT"
+
+  # Reusable image-build pattern via matrix. Each cell builds one image
+  # from one Dockerfile in one context. Adding a new image = one matrix
+  # entry, no copy-pasted job.
+  images:
+    needs: meta
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write   # GHCR push
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: pgbc-console
+            context: modules/backend
+            file: modules/backend/deploy/Dockerfile
+          - name: pgbc-agent
+            context: modules/agent
+            file: modules/agent/packaging/Dockerfile
+          - name: pgbc-ui
+            context: modules/ui
+            file: modules/ui/Dockerfile
+            # The UI bakes mock flags at build time; force them off.
+            extra_args: |
+              VITE_MOCK_AUTH=0
+              VITE_USE_MOCK=0
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.REGISTRY }}/pgbelaycrew/${{ matrix.name }}
+          tags: |
+            type=raw,value=${{ needs.meta.outputs.version }}
+            type=raw,value=latest,enable=${{ needs.meta.outputs.latest == 'true' }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          # amd64 only. Add `linux/arm64` here (and re-add setup-qemu-action
+          # above) when arm64 demand justifies the ~3× build time.
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ needs.meta.outputs.version }}
+            COMMIT=${{ github.sha }}
+            BUILD_DATE=${{ needs.meta.outputs.build_date }}
+            ${{ matrix.extra_args }}
+
+  # Agent OS packages — .deb (the format most operators actually use) +
+  # .tar.gz (universal fallback). rpm/apk/archlinux were dropped; add
+  # them back via build-deb.sh flags when there's user demand.
+  agent-packages:
+    needs: meta
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # softprops/action-gh-release writes the Release
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+      - name: align VERSION with tag
+        run: printf '%s\n' "${{ needs.meta.outputs.version }}" > modules/agent/VERSION
+      - name: build packages
+        # Assumes build-deb.sh accepts --formats. If it currently builds
+        # everything unconditionally, restrict here or trim its Makefile.
+        run: ./modules/agent/packaging/build-deb.sh --arch amd64 --formats deb,tgz
+      - name: attach to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.meta.outputs.tag }}
+          name: ${{ needs.meta.outputs.tag }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            modules/agent/dist/*.deb
+            modules/agent/dist/*.tar.gz

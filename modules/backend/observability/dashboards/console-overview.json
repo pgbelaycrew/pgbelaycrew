@@ -1,0 +1,52 @@
+{
+  "title": "pgBelayCrew — Console Overview",
+  "uid": "pgbc-overview",
+  "schemaVersion": 38,
+  "timezone": "browser",
+  "refresh": "30s",
+  "tags": ["pgbelaycrew", "overview"],
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Backups (24h)",
+      "targets": [{ "expr": "sum(increase(pgbc_backups_total[24h])) by (status)", "legendFormat": "{{status}}" }],
+      "gridPos": {"x": 0, "y": 0, "w": 8, "h": 5}
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Verifications (24h)",
+      "targets": [{ "expr": "sum(increase(pgbc_verifications_total[24h])) by (level, status)", "legendFormat": "{{level}}/{{status}}" }],
+      "gridPos": {"x": 8, "y": 0, "w": 8, "h": 5}
+    },
+    {
+      "id": 3,
+      "type": "gauge",
+      "title": "Active sandboxes",
+      "targets": [{ "expr": "pgbc_sandbox_active" }],
+      "gridPos": {"x": 16, "y": 0, "w": 8, "h": 5}
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "RTO measured by cluster",
+      "targets": [{ "expr": "histogram_quantile(0.95, sum(rate(pgbc_rto_measured_seconds_bucket[5m])) by (le, cluster_id))", "legendFormat": "{{cluster_id}}" }],
+      "gridPos": {"x": 0, "y": 5, "w": 12, "h": 8}
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Webhook deliveries",
+      "targets": [{ "expr": "sum(rate(pgbc_webhook_deliveries_total[5m])) by (outcome)", "legendFormat": "{{outcome}}" }],
+      "gridPos": {"x": 12, "y": 5, "w": 12, "h": 8}
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "HTTP request rate",
+      "targets": [{ "expr": "sum(rate(pgbc_http_requests_total[5m])) by (route)", "legendFormat": "{{route}}" }],
+      "gridPos": {"x": 0, "y": 13, "w": 24, "h": 8}
+    }
+  ]
+}

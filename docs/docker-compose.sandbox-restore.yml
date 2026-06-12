@@ -1,0 +1,36 @@
+# Opt-in overlay for console-driven sandbox restore.
+#
+# Layer this ON TOP of docker-compose.prod.yml to let the console execute
+# sandbox / drill / recover-data restores itself (via the host docker socket)
+# instead of dispatching them to the cluster's agent:
+#
+#   docker compose -f docker-compose.prod.yml \
+#                  -f docker-compose.sandbox-restore.yml \
+#                  --env-file pgbelaycrew.env up -d
+#
+# SECURITY: mounting /var/run/docker.sock makes the console effectively root
+# on the host — it CREATEs volumes + containers and EXECs into them. Only
+# apply this overlay on a host dedicated to the control plane, isolated on its
+# own VM/network, with a pinned + signature-verified console image. Real /
+# emergency in-place restores never need this overlay (they dispatch to the
+# cluster's primary agent over gRPC); only the sandbox-class intents do.
+#
+# Required in pgbelaycrew.env when this overlay is used:
+#   PGBC_DOCKER_GID=$(getent group docker | cut -d: -f3)   # 0 for rootless
+#   PGBC_DOCKER_SOCKET=/var/run/docker.sock                # or the rootless path
+
+services:
+  console:
+    # Add the host's `docker` group GID so the non-root console process can
+    # read the socket. Discover with `getent group docker | cut -d: -f3`. Use
+    # 0 for rootless docker (the per-user socket is owned by the console UID).
+    group_add:
+      - "${PGBC_DOCKER_GID:?set PGBC_DOCKER_GID in pgbelaycrew.env — run: getent group docker | cut -d: -f3}"
+    environment:
+      # Non-empty → the console registers the RestoreWorker and drives
+      # sandbox-class restores via the mounted socket below.
+      PGBC_RESTORE_DOCKER_SOCKET: ${PGBC_DOCKER_SOCKET:-/var/run/docker.sock}
+    volumes:
+      # Docker socket — required for sandbox restore. Grants root-equivalent
+      # privileges on the host; see the SECURITY note above.
+      - ${PGBC_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock

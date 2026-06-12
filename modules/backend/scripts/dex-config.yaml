@@ -1,0 +1,29 @@
+issuer: http://localhost:5556
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556
+  allowedOrigins: ["*"]
+oauth2:
+  skipApprovalScreen: true
+staticClients:
+  - id: pgbelaycrew-console
+    redirectURIs:
+      - "http://localhost:8080/api/v1/auth/callback"
+    name: "pgBelayCrew Console"
+    secret: pgbelaycrew-dev-secret
+enablePasswordDB: true
+staticPasswords:
+  - email: "admin@pgbelaycrew.local"
+    # bcrypt hash of "admin"
+    hash: "$2a$10$2b2cu2a7QU8hxC11Xg5xKeL9mB5ZlZrAR7Q1yGvCQk4YApWQ5Ig5W"
+    username: "admin"
+    userID: "08a8684b-db88-4b73-90a9-3cd1661f5466"
+  - email: "operator@pgbelaycrew.local"
+    hash: "$2a$10$2b2cu2a7QU8hxC11Xg5xKeL9mB5ZlZrAR7Q1yGvCQk4YApWQ5Ig5W"
+    username: "operator"
+    userID: "1b1b8c8a-1b1b-4b73-90a9-3cd1661f5467"
+  - email: "viewer@pgbelaycrew.local"
+    hash: "$2a$10$2b2cu2a7QU8hxC11Xg5xKeL9mB5ZlZrAR7Q1yGvCQk4YApWQ5Ig5W"
+    username: "viewer"
+    userID: "2b2b8c8a-2b2b-4b73-90a9-3cd1661f5468"

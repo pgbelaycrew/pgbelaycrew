@@ -1,0 +1,25 @@
+# Keeps GitHub Action versions in workflows up to date. Without this,
+# pinned versions silently rot — and a stale action that the maintainer
+# later abandons becomes a supply-chain risk.
+#
+# Scope is intentionally minimal: only `github-actions`. Add `gomod` /
+# `npm` ecosystems below when you want dependabot to manage Go modules
+# or Node packages too.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      # One PR per week bumping all action versions, instead of one PR
+      # per action — keeps review noise down. golangci-lint-action is
+      # split into its own group because its major bumps are tied to
+      # golangci-lint version requirements (v8+ needs golangci-lint v2),
+      # which involves a separate linter migration we don't want bundled
+      # with routine action upgrades.
+      actions:
+        patterns: ["*"]
+        exclude-patterns: ["golangci/golangci-lint-action"]
+      golangci-lint:
+        patterns: ["golangci/golangci-lint-action"]

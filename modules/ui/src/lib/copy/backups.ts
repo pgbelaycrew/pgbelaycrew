@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+export const backupsCopy = {
+  list: {
+    title: 'Backups',
+    triggerBackup: 'Trigger backup',
+    chooseType: 'Backup type',
+    typeFull: 'Full',
+    typeDelta: 'Delta',
+    typeWal: 'WAL',
+    deleteBlocked: 'Cannot delete: an active restore point references this backup.',
+  },
+  fields: {
+    type: 'Type',
+    status: 'Status',
+    startedAt: 'Started at',
+    duration: 'Duration',
+    size: 'Size',
+    lsnStart: 'LSN start',
+    lsnEnd: 'LSN end',
+    walgName: 'WAL-G backup name',
+    sha: 'SHA-256',
+  },
+  detail: {
+    logsTitle: 'Logs',
+    metadata: 'Metadata',
+    relatedVerifications: 'Related verifications',
+    relatedRestores: 'Related restores',
+  },
+  policy: {
+    title: 'Backup policy',
+    fullSchedule: 'Full schedule (cron)',
+    deltaSchedule: 'Delta schedule (cron)',
+    retentionDays: 'Retention (days)',
+    retentionMinFulls: 'Min retained fulls',
+    compression: 'Compression',
+    encryption: 'Encryption (libsodium)',
+    history: 'History',
+    rollback: 'Rollback to this version',
+    appliedAt: 'Applied at',
+    appliedBy: 'Applied by',
+  },
+} as const;

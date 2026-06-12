@@ -1,0 +1,18 @@
+{
+  "name": "pgbelaycrew-validation-ui-tests",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Full UI end-to-end Playwright suite run against the validation harness (http://localhost).",
+  "scripts": {
+    "test": "playwright test",
+    "test:ui": "playwright test --ui",
+    "test:headed": "playwright test --headed",
+    "test:debug": "playwright test --debug",
+    "report": "playwright show-report",
+    "codegen": "playwright codegen http://localhost"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.59.1"
+  }
+}

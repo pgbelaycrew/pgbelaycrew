@@ -1,0 +1,8 @@
+node_modules
+.svelte-kit
+build
+coverage
+storybook-static
+playwright-report
+test-results
+src/lib/mocks/fixtures/*.json

@@ -1,0 +1,67 @@
+# pgBelayCrew agent — cluster-B standby (validation harness).
+
+[console]
+url                  = "https://console:9090"
+cert_path            = "/var/lib/pgbelaycrew/cert/agent.crt"
+key_path             = "/var/lib/pgbelaycrew/cert/agent.key"
+ca_path              = "/var/lib/pgbelaycrew/cert/console-ca.pem"
+heartbeat_interval   = "10s"
+reconnect_max_backoff = "30s"
+subject_cn           = "console"
+
+[postgres]
+dsn                  = "host=127.0.0.1 port=5432 user=pgbelaycrew_observer dbname=postgres sslmode=disable"
+socket_dir           = "/var/run/postgresql"
+data_dir            = "/var/lib/postgresql/data/pgdata"
+observer_role        = "pgbelaycrew_observer"
+stats_interval       = "30s"
+discovery_interval   = "5m"
+discovery_cache_ttl  = "4m"
+
+[walg]
+binary_path = "/usr/local/bin/wal-g"
+config_file = "/etc/pgbelaycrew/walg.json"
+wrapper_dir = "/var/lib/pgbelaycrew/walg"
+log_dir     = "/var/log/pgbelaycrew/walg"
+
+[walg.env]
+WALG_COMPRESSION_METHOD = "zstd"
+WALG_UPLOAD_CONCURRENCY = "4"
+# Backups connect to the local Postgres as the `postgres` superuser over
+# the Unix socket (peer auth — see pg_hba `local all postgres peer`). The
+# console-rendered walg.json deliberately omits PG creds, and [postgres].dsn
+# above is the read-only observer role which cannot run pg_backup_start, so
+# pin the backup identity here. No password: peer auth matches the OS user
+# the agent (and the wal-g child it spawns) runs as.
+PGHOST = "/var/run/postgresql"
+PGUSER = "postgres"
+
+[storage]
+disk_temp_path          = "/var/lib/pgbelaycrew/tmp"
+backup_space_multiplier = 4.0
+
+[sandbox]
+host_driver_enabled = false
+docker_socket       = "/var/run/docker.sock"
+work_dir            = "/var/lib/pgbelaycrew/sandbox"
+hard_ttl            = "4h"
+gc_interval         = "5m"
+
+[metrics]
+listen = "0.0.0.0:9234"
+
+[state]
+path = "/var/lib/pgbelaycrew/agent_state.db"
+
+[logs]
+level  = "debug"
+format = "json"
+
+[update]
+enabled = false
+
+[drift]
+mode = "report-only"
+
+[restore]
+datadir_safety_multiplier = 2.0

@@ -1,0 +1,49 @@
+#include <tunables/global>
+
+profile pgbelaycrew-agent /usr/bin/pgbelaycrew-agent {
+  #include <abstractions/base>
+  #include <abstractions/nameservice>
+
+  /usr/bin/pgbelaycrew-agent mr,
+  /usr/local/bin/wal-g rix,
+  /usr/lib/postgresql/*/bin/pg_dump rix,
+  /usr/lib/postgresql/*/bin/pg_restore rix,
+  /usr/lib/postgresql/*/bin/pg_ctl rix,
+  /usr/lib/postgresql/*/bin/pg_resetwal rix,
+  /usr/bin/pg_ctl rix,
+  /usr/bin/docker rix,
+
+  /etc/pgbelaycrew/** r,
+  /etc/pgbelaycrew/agent.crt r,
+  /etc/pgbelaycrew/agent.key r,
+  /etc/pgbelaycrew/console-ca.pem r,
+
+  /var/lib/pgbelaycrew/** rw,
+  /var/log/pgbelaycrew/** rw,
+  # PID lock lives under /var/lib/pgbelaycrew so the hardened systemd
+  # sandbox (ProtectSystem=strict, no /run write) can still acquire it.
+  # The rw on /var/lib/pgbelaycrew/** above already covers the file; the
+  # explicit `k` permission is what lets fcntl/flock take the lock.
+  /var/lib/pgbelaycrew/agent.pid rwk,
+
+  # Postgres socket + WAL + PGDATA access. When the agent runs as the
+  # `postgres` OS user (auto-detected by post-install when PG is present),
+  # wal-g backup-fetch and pg_ctl write into PGDATA — so we grant rw on
+  # /var/lib/postgresql/** rather than r. AppArmor confines the binary,
+  # not the user, so this rule applies in both runtime modes; the kernel
+  # uid/gid still gates writes when the service runs as `pgbelaycrew`.
+  /var/run/postgresql/** rw,
+  /etc/postgresql/** r,
+  /var/lib/postgresql/** rw,
+  /var/lib/postgresql/*/main/pg_wal/** rw,
+
+  # Docker control socket (verification driver).
+  /var/run/docker.sock rw,
+
+  # Network: outbound to the console (mTLS) only.
+  network inet tcp,
+  network inet6 tcp,
+
+  deny @{HOME}/** rwx,
+  deny /root/** rwx,
+}

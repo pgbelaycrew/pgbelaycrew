@@ -1,0 +1,40 @@
+policy_module(pgbelaycrew_agent, 1.0.0)
+
+require {
+    type init_t;
+    type postgresql_db_t;
+    type postgresql_var_run_t;
+    type postgresql_log_t;
+}
+
+type pgbelaycrew_agent_t;
+type pgbelaycrew_agent_exec_t;
+type pgbelaycrew_var_lib_t;
+type pgbelaycrew_etc_t;
+type pgbelaycrew_var_log_t;
+
+# Bind the binary as a domain that can talk to PG.
+init_daemon_domain(pgbelaycrew_agent_t, pgbelaycrew_agent_exec_t)
+allow pgbelaycrew_agent_t self:capability { dac_read_search };
+
+# Filesystem.
+files_search_var_lib(pgbelaycrew_agent_t)
+manage_files_pattern(pgbelaycrew_agent_t, pgbelaycrew_var_lib_t, pgbelaycrew_var_lib_t)
+manage_dirs_pattern(pgbelaycrew_agent_t, pgbelaycrew_var_lib_t, pgbelaycrew_var_lib_t)
+read_files_pattern(pgbelaycrew_agent_t, pgbelaycrew_etc_t, pgbelaycrew_etc_t)
+manage_files_pattern(pgbelaycrew_agent_t, pgbelaycrew_var_log_t, pgbelaycrew_var_log_t)
+
+# Postgres socket + WAL + PGDATA.
+# When the agent runs as the `postgres` OS user (auto-detected by
+# post-install when PG is present), wal-g backup-fetch and pg_ctl need
+# to write into PGDATA. SELinux confines on domain (which is bound to
+# the binary), so these permissions apply in both runtime modes; DAC
+# still gates writes when the agent runs as the unprivileged
+# `pgbelaycrew` user.
+allow pgbelaycrew_agent_t postgresql_var_run_t:dir search;
+manage_dirs_pattern(pgbelaycrew_agent_t, postgresql_db_t, postgresql_db_t)
+manage_files_pattern(pgbelaycrew_agent_t, postgresql_db_t, postgresql_db_t)
+
+# Network egress.
+corenet_tcp_connect_http_port(pgbelaycrew_agent_t)
+corenet_tcp_connect_http_cache_port(pgbelaycrew_agent_t)
