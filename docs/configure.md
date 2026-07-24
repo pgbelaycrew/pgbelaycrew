@@ -255,7 +255,7 @@ When the resolved user is `postgres`, the post-install writes a drop-in at `/etc
 
 **Implications when running as `postgres`:**
 - Peer authentication via the Unix socket maps the `postgres` OS user to the `postgres` SQL **superuser**. The `[postgres].observer_role` setting still applies if you connect via a DSN with explicit credentials, but the default peer-auth path lands on superuser. Configure `pg_hba.conf`/`pg_ident.conf` if you want to preserve the least-privilege boundary.
-- The AppArmor profile is binary-scoped, not user-scoped — it grants `rw` on `/var/lib/postgresql/**` in both modes; DAC (kernel uid/gid) is what actually gates writes under the `pgbelaycrew` fallback.
+- Confinement comes from the hardened systemd unit (sandboxing directives in `pgbelaycrew-agent.service`); DAC (kernel uid/gid) is what actually gates writes under the `pgbelaycrew` fallback. Packages up to 26.05 also shipped an AppArmor profile — it was withdrawn after its path-based mediation broke the agent's SQLite locks and PG socket connect in production, and upgrades unload it automatically.
 - To pin the user yourself before first install, write `PGBC_SERVICE_USER=…` to `/etc/default/pgbelaycrew-agent` first; the post-install will honor it instead of re-detecting.
 
 The generic `.tar.gz` ships an `install.sh` at the archive root that runs the same detection — extract the tarball and run `sudo ./install.sh`.

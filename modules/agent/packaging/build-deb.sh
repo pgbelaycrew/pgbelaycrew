@@ -311,7 +311,14 @@ write_nfpm_cfg() {
         deb)
             systemd_dst="/lib/systemd/system/${PACKAGE}.service"
             depends_yaml=$'  - adduser\n  - systemd'
-            extra_contents=$'  - src: packaging/apparmor/pgbelaycrew-agent\n    dst: /etc/apparmor.d/pgbelaycrew-agent\n    type: config|noreplace\n    file_info:\n      mode: 0644'
+            # No AppArmor profile: path-based mediation broke the agent in
+            # production three ways with zero audit trail — fcntl locks on
+            # the SQLite store, flock on the PID file, and connect() to the
+            # PG socket inside the systemd sandbox (namespace path
+            # resolution). The hardened systemd unit remains the supported
+            # confinement. postinst.sh unloads any profile left behind by
+            # older packages.
+            extra_contents=""
             ;;
         rpm)
             systemd_dst="/usr/lib/systemd/system/${PACKAGE}.service"

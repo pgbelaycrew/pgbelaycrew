@@ -156,6 +156,23 @@ else
     rm -f "$DROPIN_FILE"
 fi
 
+# --- legacy AppArmor profile removal -----------------------------------------
+# Packages up to 26.05 shipped /etc/apparmor.d/pgbelaycrew-agent. The profile
+# is no longer distributed: its path-based mediation broke the agent in
+# production (fcntl locks on the SQLite store, flock on the PID file, socket
+# connect() inside the systemd mount namespace) while denials stayed
+# invisible on hosts without auditd. dpkg leaves the obsolete conffile on
+# disk, so unload it from the kernel and remove it explicitly. Best-effort:
+# a failure here must not abort the upgrade.
+LEGACY_APPARMOR_PROFILE=/etc/apparmor.d/pgbelaycrew-agent
+if [ -f "$LEGACY_APPARMOR_PROFILE" ]; then
+    if command -v apparmor_parser >/dev/null 2>&1; then
+        apparmor_parser -R "$LEGACY_APPARMOR_PROFILE" 2>/dev/null || true
+    fi
+    rm -f "$LEGACY_APPARMOR_PROFILE"
+    echo "note: removed legacy AppArmor profile ${LEGACY_APPARMOR_PROFILE} (no longer shipped)"
+fi
+
 # Reload systemd, but do NOT auto-start the service: the operator must
 # enroll first. Skip silently on non-systemd systems (Alpine/OpenRC).
 if command -v systemctl >/dev/null 2>&1; then

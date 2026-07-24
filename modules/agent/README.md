@@ -33,7 +33,7 @@ modules/agent/
 │   ├── store/                SQLite (modernc.org/sqlite, no CGO)
 │   ├── metrics/              Prometheus collectors
 │   └── supervisor/           goroutine-per-subsystem orchestrator
-├── packaging/                .deb/.rpm scripts, AppArmor, SELinux, SQL helpers
+├── packaging/                .deb/.rpm scripts, SELinux, SQL helpers
 ├── systemd/                  unit file
 └── .goreleaser.yaml
 ```
